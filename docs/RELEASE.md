@@ -25,6 +25,19 @@
 
 ---
 
+## [2.34.1] - 2026-12-09
+
+### 变更
+
+- **本地开发环境切 Python 3.14（E-5 迁移准备第一步）**：新增 `backend/.python-version`（`3.14`），`dev.ps1` / `dev.sh` 初始化 venv 改用 uv 托管的 3.14；`ruff.toml` 注释对齐「本地 3.14 / 容器 3.12-slim」，但 `target-version` **保持 `py312`**（生产/容器未升级，勿误改）。README / README_EN / AGENTS / `LOCAL_DEV_SETUP.md` / `ROADMAP.md` §6.7 同步标注「本地 3.14、Docker/生产 3.12，完整升级待项目负责人指示」。
+- `check_api_contract.py` 输出由 emoji（✓/✗/⚠）改为 ASCII（`OK`/`FAIL`/`WARN`），兼容 Windows 终端与日志采集；`test_api_health.py` 对 `app.state` 的 mock 由 `setattr(..., raising=False)` 改为 `monkeypatch.setitem(app.state._state, ...)`，适配 Python 3.14 下 Starlette State 行为。
+
+### 修复
+
+- **错误页「返回」按钮**：`ErrorPage.vue` 的重载动作改为优先按 query 中的 `from` 走 `router.replace(from)` 回到来源路由，无 `from` 时才 `window.location.reload()`；配套 `ErrorPage.spec.ts` 回归用例。
+
+---
+
 ## [2.34.0] - 2026-11-24
 
 ### 新增

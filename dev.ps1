@@ -45,7 +45,7 @@ foreach ($cmd in 'node', 'pnpm') {
     }
 }
 
-# 后端解释器：优先 uv（可自行管理并下载 Python 3.12，与容器 python:3.12-slim 对齐），
+# 后端解释器：优先 uv（本地固定 Python 3.14；容器仍使用 python:3.12-slim），
 # 否则需系统已装 python
 $hasUv = [bool](Get-Command uv -ErrorAction SilentlyContinue)
 if (-not $hasUv -and -not (Get-Command python -ErrorAction SilentlyContinue)) {
@@ -182,13 +182,13 @@ if (-not $pgDb) { $pgDb = 'vulnplatform' }
 Write-Host "[dev] 数据库凭据已加载：用户 $pgUser，库 $pgDb（来自 .env）" -ForegroundColor Green
 
 if (-not (Test-Path $venvPython)) {
-    Write-Host '[dev] 初始化后端虚拟环境（Python 3.12）并安装依赖...' -ForegroundColor Cyan
+    Write-Host '[dev] 初始化后端虚拟环境（Python 3.14）并安装依赖...' -ForegroundColor Cyan
     if ($hasUv) {
-        # uv 可直接指定并用自身托管的 3.12 解释器，避免落到系统低版本 python
-        uv venv (Join-Path $backend '.venv') --python 3.12
+        # uv 可直接指定并用自身托管的 3.14 解释器，避免落到系统其他版本 python
+        uv venv (Join-Path $backend '.venv') --python 3.14
         uv pip install --python $venvPython -r (Join-Path $backend 'requirements-dev.txt')
     } else {
-        Write-Host '[dev] 未检测到 uv，回退 python -m venv（请确保为 Python 3.12）' -ForegroundColor Yellow
+        Write-Host '[dev] 未检测到 uv，回退 python -m venv（请确保为 Python 3.14）' -ForegroundColor Yellow
         python -m venv (Join-Path $backend '.venv')
         & $venvPython -m pip install -r (Join-Path $backend 'requirements-dev.txt')
     }

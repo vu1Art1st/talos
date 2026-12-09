@@ -39,7 +39,7 @@ Talos is a modern, full-lifecycle vulnerability management platform — a ground
 
 | Layer | Technologies |
 |---|---|
-| Backend | Python 3.12 · FastAPI · Pydantic v2 · SQLAlchemy 2.0 (async) · Alembic |
+| Backend | Python 3.14 (local) / 3.12 (Docker) · FastAPI · Pydantic v2 · SQLAlchemy 2.0 (async) · Alembic |
 | Database / Queue | PostgreSQL 16 (unified across dev / test / production; hosted locally by DBngin) · Redis · arq async task queue |
 | Frontend | Vue 3 · TypeScript · Vite · Pinia · Element Plus · TailwindCSS · ECharts · TipTap 3 |
 | Document Processing | python-docx (parsing) · html4docx + pygments (Word export) · File Viewer (browser preview and print) |

@@ -37,8 +37,9 @@
    全文检索；资产测绘联动与移动端均不排期，不在 Talos 内建设 PoC 执行器。
 
 在 P2 收尾之后，新增**批次 E：性能与数据访问底座**（数据库查询形状、DOCX/ZIP/lxml 解析链路、
-Python 3.14 迁移准备）。该批次已于 2026-09-30 立项规划但**未启动**，详见第六节；只有项目负责人
-显式指示后才进入实施，避免与 P2 收尾争用回归窗口。
+Python 3.14 迁移准备）。该批次已于 2026-09-30 立项规划；本地开发环境已于 2026-12-07 先行切到
+Python 3.14，但 Docker / 生产升级尚未启动，详见第六节。只有项目负责人显式指示后才进入容器升级，
+避免与 P2 收尾争用回归窗口。
 
 ---
 
@@ -416,6 +417,9 @@ Python 3.14 迁移准备）。该批次已于 2026-09-30 立项规划但**未启
 
 ### 6.7 E-5 Python 3.14 升级（规划，时机另行指示）
 
+> 2026-12-07：本地 `backend/.venv` 与开发脚本已先行切到 Python 3.14；Docker / 生产仍为
+> Python 3.12，Ruff `target-version` 仍保持 `py312`，因此本节完整升级尚未完成。
+
 **事实前提**：Python 3.12 **未 EOL**。3.12 已于 2025-04 结束常规 bugfix，进入 security-only，
 安全支持至 2028-10（PEP 664）。故升级不是安全紧迫动作，定位为长周期维护与生态对齐。
 
@@ -437,8 +441,8 @@ Python 3.14 迁移准备）。该批次已于 2026-09-30 立项规划但**未启
 - [x] `bcrypt<4.1` 钉死版本已移除，当前使用 `bcrypt>=5.0.0`
 
 **升级范围（改动点）**：`backend/Dockerfile`、`backend/ruff.toml`（`target-version`）、
-`dev.ps1` / `dev.sh`（`--python 3.12`）、`AGENTS.md`、`README.md` / `README_EN.md`、
-`docs/DEPLOY.md`，以及 `backend/.venv` 重建。
+`AGENTS.md`、`README.md` / `README_EN.md`、`docs/DEPLOY.md`。其中本地 `backend/.venv` 重建与
+`dev.ps1` / `dev.sh` 切到 3.14 已于 2026-12-07 完成；容器升级仍待执行。
 
 **验收**：全量 pytest（`scripts/test.ps1`）+ 契约检查 + 前端三门禁 + E2E；用
 `scripts/bench_import.py` 与 `scripts/benchmark_lists.py` 做改前后 A/B，回归超噪声（>5%）即回退；

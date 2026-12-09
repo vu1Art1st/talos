@@ -90,7 +90,9 @@ function onAction(act: ErrorActionKind) {
     const redirect = normalizeRedirect(route.query.redirect)
     router.replace({ path: '/login', query: redirect ? { redirect } : {} })
   } else {
-    window.location.reload()
+    const from = normalizeRedirect(route.query.from)
+    if (from) void router.replace(from)
+    else window.location.reload()
   }
 }
 </script>

@@ -56,7 +56,10 @@ psql "postgresql://vulnplatform:<密码>@127.0.0.1:5432/vulnplatform" -c "SELECT
 redis-cli -p 16379 ping   # 期望 PONG
 ```
 
-### 4. 前端工具链前置
+### 4. 本地工具链前置
+
+- Python **3.14**：本地后端 venv 由 uv 管理并固定使用 3.14；Docker / 生产容器仍使用
+  `python:3.12-slim`，代码须保持 3.12 兼容（Ruff `target-version = "py312"`）。
 
 - Node.js **^22.22.2 或 >=24.15.0**：Vite 8 / Vitest 5 / jsdom 30 的下限，`frontend/package.json`
   的 `engines` 已声明；低于该版本时 `pnpm install` / 单测会给出不支持告警。

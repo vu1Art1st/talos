@@ -4,15 +4,15 @@
 #   .venv/Scripts/python.exe -m ruff check app scripts alembic tests      # Windows
 #   .venv/bin/python -m ruff check app scripts alembic tests              # Linux/macOS
 #
-# venv 由 uv 管理（Python 3.12，与容器 python:3.12-slim 一致）：
-#   uv venv .venv --python 3.12
+# 本地 venv 由 uv 管理（Python 3.14）；容器/生产仍使用 python:3.12-slim：
+#   uv venv .venv --python 3.14
 #   uv pip install --python .venv/Scripts/python.exe -r requirements-dev.txt
 #
 # 设计原则：只启用「与项目约定强相关、且当前可全绿」的规则，避免一次性引入大量噪声
 # 后再被长期 ignore，反而失去约束力（当前实测：select 下 0 处问题）。
 
 line-length = 120
-# 开发 venv 已由 uv 对齐到 Python 3.12（3.12.11），与容器/生产 python:3.12-slim 一致 → 取 py312。
+# 本地 venv 为 Python 3.14，但容器/生产仍为 python:3.12-slim → target-version 保持 py312。
 target-version = "py312"
 
 [lint]

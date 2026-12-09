@@ -191,7 +191,7 @@ def main() -> int:
             print(f"  {ts_name:16s} ← {api_name:22s} 前端 {len(ts_fields):3d} / API {len(api_fields):3d} 字段")
 
     if warnings:
-        level = "✗ 失败" if args.strict else "⚠ 告警"
+        level = "FAIL 失败" if args.strict else "WARN 告警"
         print(f"[contract] {level}：{len(warnings)} 组映射存在 API-only 字段（前端未声明）")
         if args.strict:
             failures.extend(warnings)
@@ -201,12 +201,12 @@ def main() -> int:
             print("  （本项目 TS 只声明实际消费字段，API-only 多为有意为之；加 --strict 可改为失败）")
 
     if failures:
-        print(f"[contract] ✗ 发现 {len(failures)} 处契约问题（已检查 {checked} 组映射）：")
+        print(f"[contract] FAIL 发现 {len(failures)} 处契约问题（已检查 {checked} 组映射）：")
         for p in failures:
             print(f"  - {p}")
         return 1
 
-    print(f"[contract] ✓ 契约一致（检查 {checked} 组映射；开放类型与已登记的有意差异已跳过）")
+    print(f"[contract] OK 契约一致（检查 {checked} 组映射；开放类型与已登记的有意差异已跳过）")
     return 0
 
 

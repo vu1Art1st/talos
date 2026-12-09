@@ -89,28 +89,28 @@ async def test_ready_reflects_queue_dependencies(client: AsyncClient, monkeypatc
     monkeypatch.setattr(settings, "DISABLE_QUEUE", False)
 
     # 1) 未建立队列连接（启动时 Redis 不可用，已降级为进程内执行）
-    monkeypatch.setattr(app.state, "arq", None, raising=False)
+    monkeypatch.setitem(app.state._state, "arq", None)
     resp = await client.get("/api/health/ready")
     assert resp.status_code == 503, resp.text
     assert resp.json()["checks"]["redis"]["ok"] is False
     assert resp.json()["checks"]["worker"]["ok"] is False
 
     # 2) Redis 不可用
-    monkeypatch.setattr(app.state, "arq", _BrokenPool(), raising=False)
+    monkeypatch.setitem(app.state._state, "arq", _BrokenPool())
     resp = await client.get("/api/health/ready")
     assert resp.status_code == 503, resp.text
     assert resp.json()["checks"]["redis"]["ok"] is False
     assert "10.0.0.1" not in resp.text  # 不泄露内网地址
 
     # 3) Redis 正常但无 worker 心跳
-    monkeypatch.setattr(app.state, "arq", _FakePool(worker_alive=False), raising=False)
+    monkeypatch.setitem(app.state._state, "arq", _FakePool(worker_alive=False))
     resp = await client.get("/api/health/ready")
     assert resp.status_code == 503, resp.text
     assert resp.json()["checks"]["redis"]["ok"] is True
     assert resp.json()["checks"]["worker"]["ok"] is False
 
     # 4) 依赖齐备 → 就绪
-    monkeypatch.setattr(app.state, "arq", _FakePool(worker_alive=True), raising=False)
+    monkeypatch.setitem(app.state._state, "arq", _FakePool(worker_alive=True))
     resp = await client.get("/api/health/ready")
     assert resp.status_code == 200, resp.text
     assert resp.json()["status"] == "ready"

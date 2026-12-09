@@ -8,7 +8,7 @@ Talos 漏洞管理平台：漏洞全生命周期管理（前身洞察 2.0 / insi
 
 | 层 | 选型 |
 |---|---|
-| 后端 | Python 3.12 · FastAPI · Pydantic v2 · SQLAlchemy 2.0 (async) · Alembic · arq + Redis |
+| 后端 | Python 3.14（本地） / 3.12（Docker） · FastAPI · Pydantic v2 · SQLAlchemy 2.0 (async) · Alembic · arq + Redis |
 | 前端 | Vue 3 (`<script setup>` + TS) · Vite · Pinia · Element Plus · TailwindCSS · ECharts · TipTap 3 |
 | 数据库 | PostgreSQL 16（开发 / 测试 / 生产统一；本地由 DBngin 原生托管，见 `docs/LOCAL_DEV_SETUP.md`） |
 | 部署 | Docker Compose（api / worker / frontend / postgres / redis） |
@@ -22,7 +22,7 @@ bash dev.sh
 
 # 后端（始终用 backend/.venv 解释器，禁止系统 python）
 cd backend
-uv venv .venv --python 3.12                 # 创建/重建 venv（uv 管理，与容器 python:3.12-slim 对齐）
+uv venv .venv --python 3.14                 # 创建/重建本地 venv（容器仍为 python:3.12-slim）
 uv pip install --python .venv/Scripts/python.exe -r requirements-dev.txt   # 安装/同步依赖
 # 后端测试统一入口（推荐）：脚本已固化「关闭受管终端删除守卫 + 每次运行唯一 basetemp + 进程独占测试 schema」
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1   # Windows（加 -Workers 4 并行）
@@ -86,7 +86,7 @@ docs/              # DESIGN_SYSTEM / DEPLOY / RELEASE / ROADMAP
 ## 后端编码规范
 
 - **提交前静态检查必须全绿**（2026-09-17 审计引入）：`ruff check app scripts alembic tests` 与 `vulture app --min-confidence 80`。配置见 `backend/ruff.toml`：长行按**显示宽度** 120 计（CJK 记 2 列）；已按文件豁免 `app/schemas/__init__.py` 的 F401（按设计重导出）、`alembic/versions/*` 与 `scripts/seed_dev_data.py` 的 E501（迁移内容冻结 / 中文演示数据），豁免原因写在配置文件注释中。
-- **Python 版本已对齐 3.12（2026-09-17）**：后端 venv 统一由 **uv** 管理，本地 `backend/.venv` 为 **3.12.11**，与容器/生产 `python:3.12-slim` 一致；ruff `target-version = "py312"`。venv 规格变更（重建 / 换版本）一律用 uv：`uv venv backend/.venv --python 3.12` + `uv pip install --python <venv 解释器> -r backend/requirements-dev.txt`。注意 Windows 解释器路径是 `.venv/Scripts/python.exe`（Linux 为 `.venv/bin/python`）；切换 venv 时旧目录保留为 `.venv.oldXXX`（已在 .gitignore 覆盖 `*.venv.*/` 模式）。
+- **Python 版本采用本地 3.14 / 容器 3.12 双口径（2026-12-07 起）**：本地后端 venv 统一由 **uv** 管理并固定为 **Python 3.14**；容器/生产仍使用 `python:3.12-slim`，Docker 基础镜像不随本地环境升级。ruff `target-version = "py312"` 保持不变，用于约束代码兼容容器运行时，禁止使用仅 3.14 可用的语法。venv 规格变更（重建 / 换版本）一律用 uv：`uv venv backend/.venv --python 3.14` + `uv pip install --python <venv 解释器> -r backend/requirements-dev.txt`。注意 Windows 解释器路径是 `.venv/Scripts/python.exe`（Linux 为 `.venv/bin/python`）；切换 venv 时旧目录保留为 `.venv.oldXXX`（已在 .gitignore 覆盖 `*.venv.*/` 模式）。
 - **漏洞相关命名域（2026-09-18 修订，取代 2026-09-17 版；新代码强制）**：仓库现状并存两套写法，缺少成文规则会让新代码只能模仿。经**模型层实测校订**（旧版称"与 `import_records.vuln_id` 一致"，实测该列是 **`vul_id`**；全仓 `vul_id` 外键列 6 处、`vuln_id` 列仅 1 处）：
   - **实体域**（漏洞实体及其字段、模块、变量）新增标识符统一 **`vul_`** 前缀，新增外键列统一 **`vul_id`** —— 与现役 6 处 `vul_id` 外键列（`vuln_assets` / `vul_logs` / `vul_retest_records` / `import_records` / `report_sections` / `spring_action_vulns`）、模型 `Vul`、常量 `VUL_*` 一致；禁止新增 `vuln_id` 形式的列/字段，禁止新增 `Vuln*` 形式的实体类或 `vuln_*` 形式的实体域模块。
   - **字典域**（漏洞类型等字典）继续用 `Vuln*`：类 `VulnType`、表 `vuln_types`。字典域与实体域是两条轴，不得互相套用。

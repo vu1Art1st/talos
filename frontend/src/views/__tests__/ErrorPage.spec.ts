@@ -88,4 +88,17 @@ describe('ErrorPage 视图', () => {
     expect(replaceMock).toHaveBeenCalledWith('/dashboard')
     wrapper.unmount()
   })
+
+  it('502：重新加载回到触发错误的原页面', async () => {
+    route.params = { code: '502' }
+    route.query = { from: '/vulns/9?tab=logs' }
+
+    const wrapper = mountPage()
+    const reloadBtn = wrapper.get('[data-test="error-primary"]')
+    expect(reloadBtn.text()).toContain('重新加载')
+    await reloadBtn.trigger('click')
+
+    expect(replaceMock).toHaveBeenCalledWith('/vulns/9?tab=logs')
+    wrapper.unmount()
+  })
 })
