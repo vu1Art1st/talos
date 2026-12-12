@@ -31,12 +31,13 @@ from app.schemas import (
     ReportExportCheckOut,
     ReportListOut,
     ReportOut,
+    ReportPlanBindIn,
     ReportSaveIn,
     ReportSimilarityIn,
     ReportSimilarityOut,
     ReportVulnStateOut,
 )
-from app.services import plan_service, template_service, vul_service
+from app.services import plan_service, report_binding, stats_cache, template_service, vul_service
 from app.services.audit_service import audit
 from app.services.notify_service import notify
 from app.services.report_export import missing_export_fields, resolve_test_period
@@ -234,8 +235,10 @@ async def list_reports(
             "revision": r.revision,
             "actual_mandays": r.actual_mandays,
             "testing_plan_id": r.testing_plan_id,
+            "source_import_batch_id": r.source_import_batch_id,
             "ticket_id": plan.ticket_id if plan else "",
             "ticket_system_name": plan.system_name if plan else "",
+            "plan_origin": plan.origin if plan else "",
             "retest_state": retest_states.get(r.id, "none"),
             "create_time": r.create_time,
             "update_time": r.update_time,
@@ -570,6 +573,26 @@ async def get_report(
     session: AsyncSession = Depends(get_session),
 ):
     return await _get_report(session, report_id)
+
+
+@router.put("/{report_id}/testing-plan", response_model=ReportOut)
+async def rebind_report_testing_plan(
+    report_id: int,
+    body: ReportPlanBindIn,
+    request: Request,
+    user: User = Depends(require_perm("report:manage")),
+    session: AsyncSession = Depends(get_session),
+):
+    """将导入自动创建的报告及其漏洞迁移到正确工单，旧自动工单无引用时清理。"""
+    report = await report_binding.rebind_imported_report(
+        session, report_id, body.testing_plan_id, body.revision, user,
+    )
+    stats_cache.invalidate()
+    await audit(session, request, "report_rebind_plan", user, {
+        "target": f"reports/{report_id}",
+        "testing_plan_id": body.testing_plan_id,
+    })
+    return report
 
 
 @router.put("/{report_id}", response_model=ReportOut)

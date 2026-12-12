@@ -124,6 +124,134 @@ async def test_report_import_partial_fixed_flow(client: AsyncClient, auth: dict)
     detail = await client.get(f"/api/v1/reports/{report['id']}", headers=auth)
     assert len(detail.json()["sections"]) == 2
 
+async def test_imported_report_can_rebind_from_auto_plan(client: AsyncClient, auth: dict):
+    """未关联工单导入后，报告可连同漏洞迁移到正确工单，并清理导入自动工单。"""
+    system_name = "报告改绑系统RB"
+    doc = _build_report_docx(
+        system_name, "http://10.9.9.8/rb", "10.9.9.8",
+        sections=[("报告改绑漏洞RB", "高危", "逻辑漏洞", False)],
+    )
+    _records, _result = await _import_report(
+        client, auth, f"20260728{system_name}渗透测试报告.docx", doc,
+    )
+    reports = (
+        await client.get("/api/v1/reports", headers=auth, params={"search": system_name})
+    ).json()["items"]
+    report = next(r for r in reports if r["project_name"] == system_name)
+    old_plan_id = report["testing_plan_id"]
+    assert old_plan_id is not None
+    assert report["ticket_id"] == ""
+    assert report["source_import_batch_id"] is not None
+
+    resp = await client.post(
+        "/api/v1/testing-plans", headers=auth,
+        json={"system_name": "报告改绑目标工单RB", "receive_time": "2026-12-11"},
+    )
+    assert resp.status_code == 200, resp.text
+    target_plan_id = resp.json()["id"]
+    resp = await client.post(f"/api/v1/testing-plans/{target_plan_id}/claim", headers=auth)
+    assert resp.status_code == 200, resp.text
+
+    resp = await client.put(
+        f"/api/v1/reports/{report['id']}/testing-plan", headers=auth,
+        json={"testing_plan_id": target_plan_id, "revision": report["revision"]},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["testing_plan_id"] == target_plan_id
+
+    vuln = await _find_vuln(client, auth, "报告改绑漏洞RB")
+    assert vuln["testing_plan_id"] == target_plan_id
+    resp = await client.get(f"/api/v1/testing-plans/{old_plan_id}", headers=auth)
+    assert resp.status_code == 404
+
+
+async def test_import_exact_duplicate_requires_explicit_ack(client: AsyncClient, auth: dict):
+    """相同文件再次上传先 409 提示，用户确认后才允许创建新批次。"""
+    doc = _build_report_docx(
+        "重复文件系统DF", "http://10.9.9.7/df", "10.9.9.7",
+        sections=[("重复文件漏洞DF", "中危", "信息泄露", False)],
+    )
+    buf = BytesIO()
+    doc.save(buf)
+    content = buf.getvalue()
+    files = {
+        "file": (
+            "20260728重复文件系统DF渗透测试报告.docx",
+            content,
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ),
+    }
+    resp = await client.post("/api/v1/imports", headers=auth, files=files)
+    assert resp.status_code == 200, resp.text
+    await _wait_batch(client, auth, resp.json()["id"])
+
+    resp = await client.post("/api/v1/imports", headers=auth, files=files)
+    assert resp.status_code == 409
+    assert resp.json()["detail"]["code"] == "duplicate_import_file"
+
+    resp = await client.post(
+        "/api/v1/imports", headers=auth, files=files,
+        params={"allow_duplicate": True},
+    )
+    assert resp.status_code == 200, resp.text
+    detail = await _wait_batch(client, auth, resp.json()["id"])
+    assert detail["batch"]["duplicate_acknowledged"] is True
+
+
+async def test_import_report_business_fingerprint_requires_ack(client: AsyncClient, auth: dict):
+    """不同文件字节但业务内容相同：解析后提示，确认接口未显式确认时拒绝。"""
+    system_name = "业务重复系统BF"
+    filename = f"20260728{system_name}渗透测试报告.docx"
+    first = _build_report_docx(
+        system_name, "http://10.9.9.6/bf", "10.9.9.6",
+        sections=[("业务重复漏洞BF", "高危", "逻辑漏洞", False)],
+    )
+    _records, _result = await _import_report(client, auth, filename, first)
+    reports = (
+        await client.get("/api/v1/reports", headers=auth, params={"search": system_name})
+    ).json()["items"]
+    first_report = next(r for r in reports if r["project_name"] == system_name)
+    resp = await client.delete(f"/api/v1/reports/{first_report['id']}", headers=auth)
+    assert resp.status_code == 200, resp.text
+
+    second = _build_report_docx(
+        system_name, "http://10.9.9.6/bf", "10.9.9.6",
+        sections=[("业务重复漏洞BF", "高危", "逻辑漏洞", False)],
+    )
+    second.core_properties.author = "不同文件字节"
+    buf = BytesIO()
+    second.save(buf)
+    buf.seek(0)
+    resp = await client.post(
+        "/api/v1/imports", headers=auth,
+        files={"file": (
+            filename, buf,
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        )},
+    )
+    assert resp.status_code == 200, resp.text
+    batch_id = resp.json()["id"]
+    detail = await _wait_batch(client, auth, batch_id)
+    assert detail["batch"]["report_fingerprint"]
+    dup = await client.get(f"/api/v1/imports/{batch_id}/duplicate-report", headers=auth)
+    assert dup.status_code == 200, dup.text
+    assert dup.json()["duplicate"] is True
+    assert dup.json()["report_deleted"] is True
+
+    rec_ids = [r["id"] for r in detail["records"]]
+    resp = await client.post(
+        f"/api/v1/imports/{batch_id}/confirm", headers=auth,
+        json={"record_ids": rec_ids},
+    )
+    assert resp.status_code == 409
+    assert resp.json()["detail"]["code"] == "duplicate_import_report"
+    resp = await client.post(
+        f"/api/v1/imports/{batch_id}/confirm", headers=auth,
+        json={"record_ids": rec_ids, "allow_duplicate": True},
+    )
+    assert resp.status_code == 200, resp.text
+
+
 async def test_report_import_all_fixed_flow(client: AsyncClient, auth: dict):
     """复测报告全部修复：计划复测完成(60)。"""
     system_name = "门户系统ZZ"

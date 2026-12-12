@@ -589,6 +589,9 @@ export interface ImportRetryResult {
 export interface ImportBatch {
   id: number
   filename: string
+  file_sha256?: string
+  report_fingerprint?: string
+  duplicate_acknowledged?: boolean
   /** 文档类型（展示用） */
   doc_kind?: string | null
   /** 解析出的报告元数据（后端 JSON 列，响应中已是对象；doc_kind === 'report' 时用于展示） */
@@ -598,6 +601,19 @@ export interface ImportBatch {
     is_retest?: boolean
   } | null
   status?: string
+}
+
+/** 报告导入查重结果：文件哈希或解析后业务指纹命中历史批次。 */
+export interface ImportDuplicateReport {
+  duplicate: boolean
+  code?: string
+  batch_id?: number | null
+  filename?: string
+  status?: string
+  create_time?: string | null
+  report_id?: number | null
+  report_deleted?: boolean
+  message?: string
 }
 
 /** 导入记录的解析结果行（预览 / 修正 / 批量确认用） */
@@ -845,6 +861,7 @@ export interface Report {
   title: string
   project_name?: string | null
   author?: string | null
+  revision?: number
   update_time?: string
   actual_mandays?: number | null
   create_time?: string
@@ -854,8 +871,17 @@ export interface Report {
   vul_total?: number
   /** 报告自身是否为复测报告（标题含「复测」） */
   is_retest?: boolean
+  testing_plan_id?: number | null
+  source_import_batch_id?: number | null
   /** 报告维度复测状态（后端派生，`plan_service.retest_state_of`） */
   retest_state?: RetestState
+}
+
+/** 报告中心列表行：在基础报告字段上补充关联工单展示字段。 */
+export interface ReportListItem extends Report {
+  ticket_id?: string
+  ticket_system_name?: string
+  plan_origin?: string
 }
 
 /** 报告维度复测状态：none 未发起复测 / ongoing 复测中 / done 复测完成 */
@@ -947,6 +973,8 @@ export interface TestingPlan {
   // ---- 服务端派生 / 列表摘要（只读，不回写）----
   ticket_id?: string
   ticket_seq?: number
+  origin?: string
+  source_import_batch_id?: number | null
   testers?: UserBrief[]
   vuls?: Vuln[]
   reports?: Report[]

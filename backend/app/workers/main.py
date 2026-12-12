@@ -27,6 +27,7 @@ from app.models import (
 )
 from app.services import (
     idempotency,
+    import_identity,
     mail_service,
     message_service,
     notify_service,
@@ -101,6 +102,7 @@ async def parse_import_task(ctx, batch_id: int) -> None:
 
         batch.doc_kind = doc_kind
         batch.meta_json = meta
+        batch.report_fingerprint = import_identity.build_report_fingerprint(doc_kind, meta, records)
         batch.total = len(records)
         batch.success, batch.failed = _persist_parsed_records(session, batch_id, records)
         if not records:

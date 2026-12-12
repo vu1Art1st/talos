@@ -84,7 +84,7 @@ import { useListPage } from '../composables/useListPage'
 import { saveBlob } from '../utils/download'
 import { dotStyle, importStatusMeta } from '../utils/colors'
 import { fmtDateTime } from '../utils/format'
-import type { ApiErrorShape, ImportBatch } from '../types'
+import type { ApiErrorShape, ImportBatch, ImportDuplicateReport } from '../types'
 
 const router = useRouter()
 const previewRef = ref<InstanceType<typeof FilePreviewDialog>>()
@@ -143,6 +143,7 @@ async function doUpload() {
   uploaded.value = 0
   const total = fileList.value.length
   let failed = 0
+  let skipped = 0
   try {
     for (const f of fileList.value) {
       // 仅 'ready' 的文件会入列（此时必有 raw）；异常态直接跳过，避免把 undefined 塞进 FormData
@@ -152,14 +153,39 @@ async function doUpload() {
       try {
         await client.post('/imports', form)
       } catch (e) {
-        failed++
         const err = e as ApiErrorShape
-        ElMessage.error(`「${f.name}」上传失败：${err?.response?.data?.detail || err?.message || '未知错误'}`)
+        const detail = err?.response?.data?.detail
+        if (err?.response?.status === 409 && detail && typeof detail === 'object') {
+          const duplicate = detail as ImportDuplicateReport
+          const when = duplicate.create_time ? fmtDateTime(duplicate.create_time) : '此前'
+          const target = duplicate.report_deleted ? '对应报告已删除' : `对应报告 #${duplicate.report_id ?? '-'} 仍存在`
+          const proceed = await ElMessageBox.confirm(
+            `检测到 ${when} 已上传过相同文件「${duplicate.filename || f.name}」，${target}。是否继续上传？`,
+            '重复报告',
+            { confirmButtonText: '继续上传', cancelButtonText: '取消', type: 'warning' },
+          ).then(() => true).catch(() => false)
+          if (!proceed) {
+            skipped++
+          } else {
+            try {
+              const retryForm = new FormData()
+              retryForm.append('file', f.raw)
+              await client.post('/imports', retryForm, { params: { allow_duplicate: true } })
+            } catch (retryError) {
+              failed++
+              const retryErr = retryError as ApiErrorShape
+              ElMessage.error(`「${f.name}」上传失败：${retryErr?.response?.data?.detail || retryErr?.message || '未知错误'}`)
+            }
+          }
+        } else {
+          failed++
+          ElMessage.error(`「${f.name}」上传失败：${detail || err?.message || '未知错误'}`)
+        }
       }
       uploaded.value++
     }
-    if (failed) {
-      ElMessage.warning(`上传完成：成功 ${total - failed} 份，失败 ${failed} 份`)
+    if (failed || skipped) {
+      ElMessage.warning(`上传完成：成功 ${total - failed - skipped} 份，跳过 ${skipped} 份，失败 ${failed} 份`)
     } else {
       ElMessage.success(`成功上传 ${total} 份报告，后台解析中`)
     }

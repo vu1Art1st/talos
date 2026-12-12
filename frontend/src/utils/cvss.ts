@@ -121,6 +121,7 @@ const VALID_31: Record<Cvss31MetricKey, Set<string>> = {
 
 const METRIC_KEYS = Object.keys(VALID) as CvssMetricKey[]
 const METRIC_KEYS_31 = Object.keys(VALID_31) as Cvss31MetricKey[]
+const CVSS40_VECTOR_PATTERN = /CVSS\s*:\s*4\.0(?:\s*\/\s*[A-Z]{1,2}\s*:\s*[A-Z0-9]+)+/gi
 
 const AV_WEIGHT: Record<string, number> = { N: 0.85, A: 0.62, L: 0.55, P: 0.2 }
 const AC_WEIGHT: Record<string, number> = { L: 0.77, H: 0.44 }
@@ -157,6 +158,13 @@ export function parseVector(vector: string): CvssMetrics | null {
   } catch {
     return null
   }
+}
+
+/** 从一句话或粘贴文本中提取 CVSS 4.0 向量，并规范空白与大小写。 */
+export function extractCvss40Vector(text: string): string | null {
+  const match = text.match(CVSS40_VECTOR_PATTERN)
+  if (!match) return null
+  return match[0].replace(/\s+/g, '').toUpperCase()
 }
 
 /** 解析 CVSS 3.1 Base 向量（仅用于存量数据展示）。 */

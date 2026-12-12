@@ -111,6 +111,8 @@ class TestingPlanOut(TestingPlanIn):
     id: int
     ticket_seq: int = 0  # 当日录入次序，配合 receive_time 生成工单ID
     ticket_id: str = ""  # 工单ID：YYYYMMDD-N
+    origin: str = "manual"  # manual / import_auto
+    source_import_batch_id: int | None = None
     testers: list[UserBrief] = []
     vuls: list[VulBrief] = []
     reports: list[PlanReportBrief] = []  # 报告摘要（含漏洞闭环进度派生字段，供流程抽屉标注）

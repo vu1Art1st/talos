@@ -25,6 +25,20 @@
 
 ---
 
+## [2.35.0] - 2026-12-12
+
+### 新增
+
+- **Word 报告导入查重与来源追踪**：上传阶段按文件 SHA-256 命中历史批次时返回 409 与历史批次/报告线索，前端确认「继续上传」后带 `allow_duplicate=true` 重建；解析完成后按系统名、报告日期、初测/复测轮次与规范化漏洞标题生成业务指纹，新增 `GET /imports/{batch_id}/duplicate-report` 在确认入库前再次提示。新增迁移 `a2b3c4d5e6f7`：`import_batches` 记录 `file_sha256` / `report_fingerprint` / `duplicate_acknowledged`，`reports.source_import_batch_id` 与 `testing_plans.origin` / `source_import_batch_id` 记录来源，删除报告后仍保留批次查重指纹；新增 `ImportDuplicateReportOut` 与相关 API 集成用例。
+- **导入报告重新关联工单**：新增 `PUT /reports/{report_id}/testing-plan`（带 `revision` 乐观锁），仅允许导入自动创建且未参与复测轮次的报告改绑；校验目标工单认领权限、跨工单漏洞与目标同名漏洞冲突，迁移报告章节漏洞，并在旧自动工单无报告/漏洞/轮次引用时清理。新增审计动作 `report_rebind_plan` 与报告列表「关联工单」入口。
+
+### 变更
+
+- **CVSS 4.0 计算器输入体验**：支持从整句粘贴文本中识别并规范化 CVSS 4.0 基础向量，自动填充 11 项指标；指标区默认折叠并显示已选数量，提供内联识别成功/失败反馈，补充提取与组件回归用例。
+- **本地启动顺序**：`dev.ps1` / `dev.sh` 在启动 API 前先执行 `python -m scripts.migrate`，避免 `create_all` 抢先建表造成 Alembic 版本落后；`LOCAL_DEV_SETUP.md` 同步说明。
+
+---
+
 ## [2.34.1] - 2026-12-09
 
 ### 变更

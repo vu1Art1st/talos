@@ -52,6 +52,11 @@ class ReportSaveIn(ReportMetaIn):
     sections: list[SectionIn] = []
 
 
+class ReportPlanBindIn(BaseModel):
+    testing_plan_id: int
+    revision: int
+
+
 class ReportOut(ReportMetaIn):
     model_config = ConfigDict(from_attributes=True)
 
@@ -60,6 +65,7 @@ class ReportOut(ReportMetaIn):
     revision: int = 0
     actual_mandays: float = 0  # 实际人天（自动计算：结束日期 - 开始日期）
     testing_plan_id: int | None = None
+    source_import_batch_id: int | None = None
     creator_id: int | None = None
     create_time: datetime | None = None
     update_time: datetime | None = None
@@ -74,8 +80,10 @@ class ReportListOut(ReportMetaIn):
     revision: int = 0
     actual_mandays: float = 0  # 实际人天（自动计算：结束日期 - 开始日期）
     testing_plan_id: int | None = None
+    source_import_batch_id: int | None = None
     ticket_id: str = ""  # 关联工单号（由关联渗透测试工单提供，未关联为空）
     ticket_system_name: str = ""  # 关联工单的测试系统名称
+    plan_origin: str = ""  # manual / import_auto
     # none 未发起复测 / ongoing 复测中 / done 复测完成（见 plan_service.retest_state_of）
     retest_state: str = "none"
     create_time: datetime | None = None

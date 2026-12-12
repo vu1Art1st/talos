@@ -196,6 +196,7 @@ AUDIT_ACTIONS = {
     "plan_update": "编辑工单",
     "report_export": "导出报告",
     "report_delete": "删除报告",
+    "report_rebind_plan": "重新关联报告工单",
     "import_confirm": "导入入库",
     "knowledge_delete": "删除知识库条目",
     "pat_create": "创建访问令牌",

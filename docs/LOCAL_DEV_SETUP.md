@@ -80,6 +80,8 @@ bash scripts/test.sh                                          # WSL / Linux / ma
 - **dev 脚本口径**：`VP_DATABASE_URL=postgresql+asyncpg://vulnplatform:<密码>@127.0.0.1:5432/vulnplatform`，
   `VP_REDIS_URL=redis://127.0.0.1:16379/0`，`VP_DISABLE_REDIS=0`（Redis 真实承担限流/登录锁定/token 轮换），
   `VP_DISABLE_QUEUE=1`（后台任务在 API 进程内执行，无需另开 arq worker，热重载友好）。
+- **启动前自动迁移**：`dev.ps1` / `dev.sh` 会在启动 API 前执行 `python -m scripts.migrate`。不要先单独启动 API 让
+  `create_all` 建新表，否则可能形成「表已存在、Alembic 版本落后」的混合状态，导致新列查询 500 且后续迁移冲突。
 - **测试口径**：conftest 优先读外部 `VP_DATABASE_URL`（CI services 容器兼容），否则从根 `.env`
   派生 `vulnplatform_test`；**目标库必须以 `_test` 结尾**，否则拒绝启动（session fixture 会整库
   `DROP SCHEMA public CASCADE`，护栏防止误清开发/生产库）。

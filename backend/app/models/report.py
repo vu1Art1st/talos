@@ -33,6 +33,10 @@ class Report(Base):
     testing_plan_id: Mapped[int | None] = mapped_column(
         ForeignKey("testing_plans.id"), nullable=True, index=True,
     )
+    # 报告由 Word 导入自动创建时记录来源批次；删除报告后 ImportBatch 仍保留查重指纹。
+    source_import_batch_id: Mapped[int | None] = mapped_column(
+        ForeignKey("import_batches.id", ondelete="SET NULL"), nullable=True, index=True,
+    )
 
     def fingerprint(self) -> dict:
         """报告内容指纹：编辑锁版本 + 报告更新时间 + 关联漏洞编辑时间快照。

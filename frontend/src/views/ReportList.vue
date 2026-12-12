@@ -36,6 +36,8 @@
         </div>
         <div class="mobile-record-actions">
           <el-button link type="primary" @click="router.push(`/reports/${row.id}`)">编辑</el-button>
+          <el-button v-if="row.testing_plan_id && !row.ticket_id" link type="primary"
+                     @click="openBindPlan(row)">关联工单</el-button>
           <el-button link type="warning" @click="retest(row.id)">复测</el-button>
           <el-popconfirm title="确认删除该报告？" @confirm="remove(row.id)">
             <template #reference><el-button link type="danger">删除</el-button></template>
@@ -118,9 +120,11 @@
       <el-table-column prop="update_time" label="更新时间" width="170" sortable="custom">
         <template #default="{ row }">{{ fmtDateTime(row.update_time) }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="160" fixed="right" class-name="op-col">
+      <el-table-column label="操作" width="220" fixed="right" class-name="op-col">
         <template #default="{ row }">
           <el-button size="small" type="primary" link @click="router.push(`/reports/${row.id}`)">编辑</el-button>
+          <el-button v-if="row.testing_plan_id && !row.ticket_id" size="small" type="primary" link
+                     @click="openBindPlan(row)">关联工单</el-button>
           <el-button size="small" type="warning" link @click="retest(row.id)">
             复测
           </el-button>
@@ -166,6 +170,26 @@
       <el-button type="primary" :disabled="!genTitle || !genVulIds.length" @click="generate">生成</el-button>
     </template>
   </el-dialog>
+
+  <el-dialog v-model="bindVisible" title="关联报告到渗透测试工单" width="480px"
+             :close-on-click-modal="false">
+    <div class="space-y-3">
+      <div class="text-sm text-gray-400">{{ bindReport?.title }}</div>
+      <el-select v-model="bindPlanId" filterable class="w-full" placeholder="选择目标工单">
+        <el-option v-for="p in plans.filter((item) => item.id !== bindReport?.testing_plan_id)"
+                   :key="p.id" :label="planLabel(p)" :value="p.id" />
+      </el-select>
+      <div class="text-xs text-gray-400">
+        关联后将同时迁移该报告下的漏洞，并清理无引用的导入自动工单。
+      </div>
+    </div>
+    <template #footer>
+      <el-button @click="bindVisible = false">取消</el-button>
+      <el-button type="primary" :disabled="!bindPlanId" :loading="binding" @click="submitBindPlan">
+        确认关联
+      </el-button>
+    </template>
+  </el-dialog>
 </template>
 
 <script setup lang="ts">
@@ -188,12 +212,12 @@ import {
   retestStateSoftStyle,
 } from '../utils/colors'
 import { fmtDateTime } from '../utils/format'
-import type { BatchExportResult, ExportJob, Items, Report, TestingPlan, Vuln } from '../types'
+import type { BatchExportResult, ExportJob, Items, ReportListItem, TestingPlan, Vuln } from '../types'
 
 const auth = useAuthStore()
 const route = useRoute()
 const router = useRouter()
-const { items, total, page, size, search, loading, load, onSortChange, onSizeChange } = useListPage<Report>('/reports')
+const { items, total, page, size, search, loading, load, onSortChange, onSizeChange } = useListPage<ReportListItem>('/reports')
 const {
   confirmBatchExportWarnings,
   downloadJob,
@@ -207,7 +231,11 @@ const genVulIds = ref<number[]>([])
 const genPlanId = ref<number | null>(null)
 const vulns = ref<Vuln[]>([])
 const plans = ref<TestingPlan[]>([])
-const selected = ref<Report[]>([])
+const bindVisible = ref(false)
+const bindReport = ref<ReportListItem | null>(null)
+const bindPlanId = ref<number | null>(null)
+const binding = ref(false)
+const selected = ref<ReportListItem[]>([])
 const batchDownloading = ref(false)
 const tableRef = ref()
 // 当前展开行的 id 集合（用于标题着色提示，弥补无独立展开箭头后的可发现性）
@@ -216,7 +244,7 @@ const expandedIds = ref(new Set<number>())
 const exportJobs = ref<Record<number, ExportJob[]>>({})
 const exportLoading = ref<Record<number, boolean>>({})
 
-function onSelectionChange(rows: Report[]) {
+function onSelectionChange(rows: ReportListItem[]) {
   selected.value = rows
 }
 
@@ -232,17 +260,17 @@ async function loadExportJobs(reportId: number) {
   }
 }
 
-async function onExpandChange(row: Report, expandedRows: Report[]) {
+async function onExpandChange(row: ReportListItem, expandedRows: ReportListItem[]) {
   expandedIds.value = new Set(expandedRows.map((r) => r.id))
   if (expandedRows.some((r) => r.id === row.id)) await loadExportJobs(row.id)
 }
 
 // 点击报告标题展开/收起该行导出记录（替代原独立展开箭头列）
-function toggleExpand(row: Report) {
+function toggleExpand(row: ReportListItem) {
   tableRef.value?.toggleRowExpansion(row)
 }
 
-async function removeExportJob(row: Report, job: ExportJob) {
+async function removeExportJob(row: ReportListItem, job: ExportJob) {
   await deleteExportJob(job.id)
   exportJobs.value[row.id] = (exportJobs.value[row.id] || []).filter((j) => j.id !== job.id)
 }
@@ -342,6 +370,33 @@ async function remove(id: number) {
 async function loadPlanOptions() {
   const resp = await client.get<Items<TestingPlan>>('/testing-plans', { params: { size: 100 } }).catch(() => null)
   plans.value = resp?.data?.items ?? []
+}
+
+function planLabel(plan: TestingPlan): string {
+  return [plan.ticket_id, plan.system_name].filter(Boolean).join(' - ') || `工单 #${plan.id}`
+}
+
+async function openBindPlan(row: ReportListItem) {
+  bindReport.value = row
+  bindPlanId.value = null
+  if (!plans.value.length) await loadPlanOptions()
+  bindVisible.value = true
+}
+
+async function submitBindPlan() {
+  if (!bindReport.value || !bindPlanId.value || binding.value) return
+  binding.value = true
+  try {
+    await client.put(`/reports/${bindReport.value.id}/testing-plan`, {
+      testing_plan_id: bindPlanId.value,
+      revision: bindReport.value.revision ?? 0,
+    })
+    ElMessage.success('报告已重新关联工单')
+    bindVisible.value = false
+    await load()
+  } finally {
+    binding.value = false
+  }
 }
 
 // 选中计划后：漏洞列表改为该计划关联漏洞并默认全选，标题预填

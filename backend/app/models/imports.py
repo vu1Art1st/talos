@@ -15,6 +15,9 @@ class ImportBatch(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     filename: Mapped[str] = mapped_column(String(255))
     file_path: Mapped[str] = mapped_column(String(512))
+    file_sha256: Mapped[str] = mapped_column(String(64), default="", index=True)
+    report_fingerprint: Mapped[str] = mapped_column(String(64), default="", index=True)
+    duplicate_acknowledged: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     # pending -> parsing -> parsed -> confirmed / failed
     status: Mapped[str] = mapped_column(String(16), default="pending")
     # template: 固定模板；report: 平台报告格式（渗透测试/复测报告）

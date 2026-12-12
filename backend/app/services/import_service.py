@@ -30,7 +30,15 @@ from app.models import (
     Vul,
     VulLog,
 )
-from app.services import plan_service, report_meta, sla_service, stats_cache, template_service, vul_service
+from app.services import (
+    import_identity,
+    plan_service,
+    report_meta,
+    sla_service,
+    stats_cache,
+    template_service,
+    vul_service,
+)
 from app.services.report_builder import build_report_docx
 from app.services.report_html import vuln_section_html
 
@@ -129,7 +137,13 @@ async def resolve_report_plan(
                 )
             ).scalars().first()
             if plan is None:
-                plan = TestingPlan(system_name=system_name, test_type="渗透测试", creator_id=user.id)
+                plan = TestingPlan(
+                    system_name=system_name,
+                    test_type="渗透测试",
+                    origin="import_auto",
+                    source_import_batch_id=batch.id,
+                    creator_id=user.id,
+                )
                 session.add(plan)
     if plan is None:
         return None, None
@@ -255,6 +269,7 @@ async def ensure_report_and_bind_round(
             test_end=test_end,
             actual_mandays=mandays_between(test_start, test_end),
             creator_id=user.id,
+            source_import_batch_id=batch.id,
             **report_kwargs,
         )
         session.add(report)
@@ -572,6 +587,7 @@ async def confirm_batch_internal(
     asset_id: int | None,
     report_id: int | None,
     testing_plan_id: int | None,
+    allow_duplicate: bool = False,
 ) -> ConfirmResult:
     """单批次确认入库（单批 / 批量端点共用，逻辑与原 confirm_batch 完全一致）。
 
@@ -582,6 +598,31 @@ async def confirm_batch_internal(
     **幂等（P0-2）**：已确认批次重复调用返回既有结果（created=0、replayed=True），
     不重复写入章节/漏洞/复测轮次；并发确认时后到者得到 409。
     """
+    if batch.status == "confirmed":
+        return ConfirmResult(
+            batch_id=batch.id, created=0, report_id=None, replayed=True,
+            msg="该批次已确认入库（重复提交已忽略，未产生重复数据）",
+        )
+    if (
+        batch.status == "parsed"
+        and batch.report_fingerprint
+        and not batch.duplicate_acknowledged
+        and not allow_duplicate
+    ):
+        duplicate = await import_identity.find_duplicate_batch(
+            session,
+            report_fingerprint=batch.report_fingerprint,
+            exclude_id=batch.id,
+        )
+        if duplicate is not None:
+            raise HTTPException(409, {
+                "code": "duplicate_import_report",
+                "message": "检测到历史上传过相同报告，请确认是否继续导入",
+                "batch_id": duplicate.id,
+                "filename": duplicate.filename,
+                "create_time": duplicate.create_time.isoformat() if duplicate.create_time else "",
+            })
+
     claim = await claim_batch_for_confirm(session, batch)
     if claim == "already_confirmed":
         return ConfirmResult(

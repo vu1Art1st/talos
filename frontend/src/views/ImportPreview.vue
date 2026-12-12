@@ -181,17 +181,19 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import client from '../api/client'
 import AffectedUrlEditor from '../components/AffectedUrlEditor.vue'
 import ImportLevelMismatchDialog from '../components/ImportLevelMismatchDialog.vue'
 import { usePlanAssetLink } from '../composables/usePlanAssetLink'
 import { useAuthStore } from '../stores/auth'
 import { dotStyle, importRecordMeta, levelDotStyle } from '../utils/colors'
+import { fmtDateTime } from '../utils/format'
 import { safeHtml } from '../utils/html'
 import { joinAffectedUrl, parseAffectedUrl, validateAffectedUrls } from '../utils/urls'
 import type {
-  Asset, ImportBatch, ImportDuplicateGroup, ImportLevelMismatch, ImportRecord, Items, Report, TestingPlan,
+  Asset, ImportBatch, ImportDuplicateGroup, ImportDuplicateReport, ImportLevelMismatch,
+  ImportRecord, Items, Report, TestingPlan,
 } from '../types'
 
 const auth = useAuthStore()
@@ -211,6 +213,8 @@ const loading = ref(false)
 const mismatchItems = ref<ImportLevelMismatch[]>([])
 const mismatchVisible = ref(false)
 const mismatchNotified = ref(false)
+const duplicateAcknowledged = ref(false)
+const duplicateNotified = ref(false)
 
 const selected = computed(() =>
   records.value.filter((r) => r.status === 'parsed' && checked[r.id]).map((r) => r.id),
@@ -232,9 +236,33 @@ async function load() {
     records.value = data.records
     for (const r of data.records) if (r.status === 'parsed' && checked[r.id] === undefined) checked[r.id] = true
     await loadLevelMismatch()
+    await notifyDuplicateReport()
   } finally {
     loading.value = false
   }
+}
+
+async function checkDuplicateReport(): Promise<ImportDuplicateReport | null> {
+  if (batch.value?.status !== 'parsed' || batch.value.doc_kind !== 'report') return null
+  const { data } = await client.get<ImportDuplicateReport>(
+    `/imports/${route.params.id}/duplicate-report`,
+  )
+  return data.duplicate ? data : null
+}
+
+async function notifyDuplicateReport(force = false): Promise<boolean> {
+  if (duplicateNotified.value && !force) return duplicateAcknowledged.value
+  const duplicate = await checkDuplicateReport()
+  if (!duplicate) return true
+  duplicateNotified.value = true
+  const when = duplicate.create_time ? fmtDateTime(duplicate.create_time) : '此前'
+  const target = duplicate.report_deleted ? '对应报告已删除' : `对应报告 #${duplicate.report_id ?? '-'} 仍存在`
+  duplicateAcknowledged.value = await ElMessageBox.confirm(
+    `检测到 ${when} 已导入过相同报告「${duplicate.filename || '-'}」，${target}。是否继续确认入库？`,
+    '重复报告',
+    { confirmButtonText: '继续确认', cancelButtonText: '取消', type: 'warning' },
+  ).then(() => true).catch(() => false)
+  return duplicateAcknowledged.value
 }
 
 // 报告存在「风险问题汇总与风险问题详情等级不一致」的记录时提醒用户
@@ -293,11 +321,13 @@ async function mergeRecord(target: ImportRecord | ImportDuplicateGroup, vulId: n
 }
 
 async function confirm() {
+  if (!duplicateAcknowledged.value && !(await notifyDuplicateReport(true))) return
   const { data } = await client.post<{ msg: string }>(`/imports/${route.params.id}/confirm`, {
     record_ids: selected.value,
     asset_id: assetId.value,
     report_id: reportId.value,
     testing_plan_id: planId.value,
+    allow_duplicate: duplicateAcknowledged.value,
   })
   ElMessage.success(data.msg)
   await load()

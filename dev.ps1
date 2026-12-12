@@ -227,6 +227,20 @@ try {
         Write-Host '[dev] 未配置 SMTP_HOST：自助找回/邮箱改绑保持关闭（请在仓库根 .env 配置 VP_SMTP_*）' -ForegroundColor Yellow
     }
 
+    # 先应用 Alembic 再启动 API：避免 create_all 先建新表、版本号却停留在旧 revision，
+    # 最终查询新列时 500，后续迁移还会因表已存在而冲突。
+    Write-Host '[dev] 应用数据库迁移（Alembic upgrade head）...' -ForegroundColor Cyan
+    Push-Location $backend
+    try {
+        & $venvPython -m scripts.migrate
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host '[dev] 数据库迁移失败，已中止启动。请根据上方 Alembic 输出修复数据库后重试。' -ForegroundColor Red
+            exit 1
+        }
+    } finally {
+        Pop-Location
+    }
+
     # ---------- 启动后端（后台）并等待就绪 ----------
     Write-Host "[dev] 启动后端 http://0.0.0.0:$BackendPort （PostgreSQL[DBngin] + Redis + 免队列）" -ForegroundColor Cyan
     $backendProc = Start-Process -FilePath $venvPython `

@@ -203,6 +203,15 @@ if [ ! -d "$FRONTEND/node_modules" ]; then
   (cd "$FRONTEND" && pnpm install)
 fi
 
+# 先应用 Alembic 再启动 API：避免 create_all 先建新表、版本号却停留在旧 revision，
+# 最终查询新列时 500，后续迁移还会因表已存在而冲突。
+echo "[dev] 应用数据库迁移（Alembic upgrade head）..."
+(
+  cd "$BACKEND"
+  VP_DATABASE_URL="postgresql+asyncpg://${PG_USER}:${PG_PASSWORD}@127.0.0.1:5432/${PG_DB}" \
+  VP_DEBUG=1 "$BACKEND/.venv/bin/python" -m scripts.migrate
+)
+
 # ---------- 启动后端（后台）并等待就绪 ----------
 echo "[dev] 启动后端 http://0.0.0.0:$BACKEND_PORT （PostgreSQL[DBngin] + Redis + 免队列）"
 (

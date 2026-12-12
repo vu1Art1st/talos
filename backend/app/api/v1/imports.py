@@ -16,7 +16,7 @@ from app.core.query import delete_by_id_if_exists, get_or_404, paginate, apply_s
 from app.core.deps import require_perm
 from app.core.xlsx import xlsx_response
 from app.db import get_session
-from app.models import Asset, ImportBatch, ImportRecord, ImportRecordChange, TestingPlan, User, Vul
+from app.models import Asset, ImportBatch, ImportRecord, ImportRecordChange, Report, TestingPlan, User, Vul
 from app.schemas import (
     BatchConfirmIn,
     BatchConfirmItemOut,
@@ -24,6 +24,7 @@ from app.schemas import (
     ImportBatchOut,
     ImportConfirmIn,
     ImportDuplicateGroupOut,
+    ImportDuplicateReportOut,
     ImportRecordChangeOut,
     ImportRecordMergeIn,
     ImportRecordOut,
@@ -31,7 +32,7 @@ from app.schemas import (
     ImportRetryOut,
     Page,
 )
-from app.services import import_governance, import_service
+from app.services import import_governance, import_identity, import_service
 from app.services.audit_service import audit
 from app.services.docx_parser import _map_level_report, build_import_template
 from app.workers.dispatch import dispatch
@@ -77,6 +78,7 @@ async def download_template(_: User = Depends(require_perm("import:manage"))):
 async def upload_docx(
     request: Request,
     file: UploadFile,
+    allow_duplicate: bool = Query(False),
     user: User = Depends(require_perm("import:manage")),
     session: AsyncSession = Depends(get_session),
 ):
@@ -89,11 +91,35 @@ async def upload_docx(
     if not data.startswith(DOCX_MAGIC):
         raise HTTPException(400, "文件内容不是有效的 .docx（Word）文档")
 
+    file_hash = import_identity.sha256_bytes(data)
+    duplicate = await import_identity.find_duplicate_batch(session, file_sha256=file_hash)
+    if duplicate is not None and not allow_duplicate:
+        report = (
+            await session.execute(
+                select(Report).where(Report.source_import_batch_id == duplicate.id).limit(1)
+            )
+        ).scalar_one_or_none()
+        detail = ImportDuplicateReportOut(
+            duplicate=True,
+            code="duplicate_import_file",
+            batch_id=duplicate.id,
+            filename=duplicate.filename,
+            status=duplicate.status,
+            create_time=duplicate.create_time,
+            report_id=report.id if report is not None else None,
+            report_deleted=report is None,
+            message="检测到历史上传过相同文件，是否继续上传？",
+        )
+        raise HTTPException(409, detail.model_dump(mode="json"))
+
     upload_dir = settings.storage_sub("uploads", "imports")
     path = upload_dir / f"{uuid.uuid4().hex}.docx"
     path.write_bytes(data)
 
-    batch = ImportBatch(filename=file.filename, file_path=str(path), creator_id=user.id)
+    batch = ImportBatch(
+        filename=file.filename, file_path=str(path), file_sha256=file_hash,
+        duplicate_acknowledged=allow_duplicate, creator_id=user.id,
+    )
     session.add(batch)
     await session.commit()
     await session.refresh(batch)
@@ -139,7 +165,7 @@ async def _confirm_one_batch(
     try:
         result = await import_service.confirm_batch_internal(
             session, batch, user,
-            None, body.asset_id, None, body.testing_plan_id,
+            None, body.asset_id, None, body.testing_plan_id, False,
         )
         if not result.replayed:  # 幂等重放不写审计（未产生新的业务变更）
             await audit(session, request, "import_confirm", user, {
@@ -270,6 +296,39 @@ async def level_mismatches(
         }
         for rec, filename in rows
     ]
+
+
+@router.get("/{batch_id}/duplicate-report", response_model=ImportDuplicateReportOut)
+async def duplicate_report(
+    batch_id: int,
+    _: User = Depends(require_perm("import:manage")),
+    session: AsyncSession = Depends(get_session),
+):
+    """解析完成后按业务指纹检查历史报告，供确认入库前提示用户。"""
+    batch = await get_or_404(session, ImportBatch, batch_id, "导入批次不存在")
+    if not batch.report_fingerprint:
+        return ImportDuplicateReportOut()
+    duplicate = await import_identity.find_duplicate_batch(
+        session, report_fingerprint=batch.report_fingerprint, exclude_id=batch.id,
+    )
+    if duplicate is None:
+        return ImportDuplicateReportOut()
+    report = (
+        await session.execute(
+            select(Report).where(Report.source_import_batch_id == duplicate.id).limit(1)
+        )
+    ).scalar_one_or_none()
+    return ImportDuplicateReportOut(
+        duplicate=True,
+        code="duplicate_import_report",
+        batch_id=duplicate.id,
+        filename=duplicate.filename,
+        status=duplicate.status,
+        create_time=duplicate.create_time,
+        report_id=report.id if report is not None else None,
+        report_deleted=report is None,
+        message="检测到历史上传过相同报告，是否继续导入？",
+    )
 
 
 @router.get("/{batch_id}")
@@ -435,6 +494,7 @@ async def confirm_batch(
     result = await import_service.confirm_batch_internal(
         session, batch, user,
         body.record_ids, body.asset_id, body.report_id, body.testing_plan_id,
+        body.allow_duplicate,
     )
     if not result.replayed:
         await audit(session, request, "import_confirm", user, {

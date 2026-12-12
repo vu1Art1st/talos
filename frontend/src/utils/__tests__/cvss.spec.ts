@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   buildVector,
   computeBaseScore,
+  extractCvss40Vector,
   parseAnyVector,
   parseVector,
   parseVector31,
@@ -64,6 +65,20 @@ describe('parseVector / buildVector', () => {
     )).toBeNull()
     expect(parseVector('CVSS:4.0/AV:N/AC:L/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N')).toBeNull()
     expect(parseVector('CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:X/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N')).toBeNull()
+  })
+})
+
+describe('extractCvss40Vector', () => {
+  it('从整句文本中提取并规范化 CVSS 4.0 向量', () => {
+    expect(extractCvss40Vector(
+      '该漏洞可评为 cvss : 4.0 / AV:N / AC:L / AT:N / PR:N / UI:N / '
+      + 'VC:H / VI:H / VA:N / SC:N / SI:N / SA:N，请复核。',
+    )).toBe('CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:N/SC:N/SI:N/SA:N')
+  })
+
+  it('没有完整向量声明时返回 null', () => {
+    expect(extractCvss40Vector('CVSS 4.0 评分较高')).toBeNull()
+    expect(extractCvss40Vector('CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H')).toBeNull()
   })
 })
 

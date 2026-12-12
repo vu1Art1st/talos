@@ -109,6 +109,11 @@ class TestingPlan(Base):
     ticket_time: Mapped[str] = mapped_column(String(32), default="")  # 工单提起时间
     ticket_seq: Mapped[int] = mapped_column(Integer, default=0)  # 当日录入次序，配合 receive_time 生成 ticket_id
     ticket_id_manual: Mapped[str] = mapped_column(String(64), default="")  # 手动指定的工单ID，优先于自动生成
+    # 工单来源：manual 人工创建；import_auto 报告导入时按系统名隐式创建（可被重新关联后清理）
+    origin: Mapped[str] = mapped_column(String(16), default="manual", server_default="manual")
+    source_import_batch_id: Mapped[int | None] = mapped_column(
+        ForeignKey("import_batches.id", ondelete="SET NULL"), nullable=True, index=True,
+    )
     first_test_done_time: Mapped[str] = mapped_column(String(32), default="")
     status: Mapped[int] = mapped_column(Integer, default=10, index=True)
     retest_notice_time: Mapped[str] = mapped_column(String(32), default="")

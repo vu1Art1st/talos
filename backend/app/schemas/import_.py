@@ -58,6 +58,9 @@ class ImportBatchOut(BaseModel):
     success: int = 0
     failed: int = 0
     error: str = ""
+    file_sha256: str = ""
+    report_fingerprint: str = ""
+    duplicate_acknowledged: bool = False
     create_time: datetime | None = None
 
 
@@ -66,12 +69,27 @@ class ImportConfirmIn(BaseModel):
     asset_id: int | None = None  # 入库到已有资产
     report_id: int | None = None  # 入库后自动追加为该报告的漏洞章节
     testing_plan_id: int | None = None  # 显式关联测试计划；报告格式未指定时按系统名自动匹配/创建
+    allow_duplicate: bool = False  # 用户已确认“继续导入相同报告”
 
 
 class BatchConfirmIn(BaseModel):
     batch_ids: list[int]  # 待批量确认的导入批次（服务端去重）
     testing_plan_id: int | None = None  # 统一关联的渗透测试工单
     asset_id: int | None = None  # 统一入库到已有资产（随工单联动默认，可覆盖）
+
+
+class ImportDuplicateReportOut(BaseModel):
+    """报告导入查重结果：文件哈希或解析后的业务指纹命中历史批次。"""
+
+    duplicate: bool = False
+    code: str = ""
+    batch_id: int | None = None
+    filename: str = ""
+    status: str = ""
+    create_time: datetime | None = None
+    report_id: int | None = None
+    report_deleted: bool = False
+    message: str = ""
 
 
 class BatchConfirmItemOut(BaseModel):
