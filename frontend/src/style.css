@@ -83,7 +83,7 @@
 
 /* Radix UI Colors 语义令牌层。 */
 :root {
-  --tl-bg: var(--slate-2);
+  --tl-bg: var(--slate-1);
   --tl-surface: var(--slate-1);
   --tl-surface-2: var(--slate-3);
   --tl-surface-3: var(--slate-4);
@@ -128,8 +128,8 @@
   --tl-mono: ui-monospace, 'Cascadia Code', 'JetBrains Mono', Consolas, monospace;
   --tl-brand-accent: var(--jade-11);
   --tl-shadow-pop: 0 8px 24px var(--slate-a7);
-  --tl-shadow-card: 0 1px 2px var(--black-a2), 0 8px 24px var(--jade-a2);
-  --tl-shadow-card-hover: 0 2px 4px var(--black-a3), 0 14px 32px var(--jade-a3);
+  --tl-shadow-card: 0 1px 2px var(--black-a2), 0 8px 24px var(--black-a1);
+  --tl-shadow-card-hover: 0 2px 4px var(--black-a3), 0 14px 32px var(--black-a2);
 
   --el-color-primary: var(--jade-9);
   --el-color-primary-light-1: var(--jade-10);
@@ -158,7 +158,7 @@
   --el-border-color-light: var(--slate-6);
   --el-border-color-lighter: var(--slate-6);
   --el-bg-color: var(--slate-1);
-  --el-bg-color-page: var(--slate-2);
+  --el-bg-color-page: var(--slate-1);
   --el-bg-color-overlay: var(--slate-1);
   --el-fill-color-blank: var(--slate-1);
   --el-fill-color: var(--slate-3);
@@ -637,6 +637,10 @@ html.dark { color-scheme: dark; }
   border-color: transparent;
   background: var(--tl-brand-grad);
   color: var(--tl-on-primary);
+  box-shadow: 0 6px 18px var(--black-a2);
+}
+
+html.dark .el-button--primary:not(.is-link):not(.is-text):not(.is-plain):not(.is-disabled) {
   box-shadow: 0 6px 18px var(--jade-a5);
 }
 

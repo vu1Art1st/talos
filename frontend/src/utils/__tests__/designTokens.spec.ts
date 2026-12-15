@@ -58,13 +58,20 @@ describe('UI 设计令牌守卫', () => {
 
   it('保留原品牌配色并区分浅色正文与标题对比度', () => {
     const style = styleCss
-    expect(style).toContain('--tl-bg: var(--slate-2)')
+    expect(style).toContain('--tl-bg: var(--slate-1)')
     expect(style).toContain('--tl-primary: var(--jade-9)')
     expect(style).toContain('--tl-brand-on-soft: var(--jade-12)')
     expect(style).toContain('--tl-brand-grad: linear-gradient(135deg, var(--jade-8), var(--jade-10))')
+    expect(style).toContain(
+      '--tl-shadow-card: 0 1px 2px var(--black-a2), 0 8px 24px var(--black-a1)',
+    )
+    expect(style).toContain(
+      '--tl-shadow-card-hover: 0 2px 4px var(--black-a3), 0 14px 32px var(--black-a2)',
+    )
     expect(style).toContain('--tl-text-strong: var(--slate-12)')
     expect(style).toContain('--tl-text-1: var(--slate-11)')
     expect(style).toContain('--tl-text-3: var(--slate-10)')
+    expect(style).toContain('--tl-shadow-card: 0 1px 2px var(--black-a5), 0 10px 28px var(--black-a4)')
     expect(style).toMatch(/html\.dark[\s\S]*--tl-text-3: var\(--slate-11\)/)
     expect(offenders(/var\(--(?:gray|mint)-\d+\)/g, '旧 Radix 色族')).toEqual([])
   })
