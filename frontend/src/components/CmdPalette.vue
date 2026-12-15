@@ -44,7 +44,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   Aim, Bell, Collection, Connection, DataLine, Document, Flag, Key, Memo,
-  Monitor, Moon, OfficeBuilding, Sunny, Tickets, User, Warning,
+  Monitor, Moon, OfficeBuilding, Sunny, Tickets, TrendCharts, User, Warning,
 } from '@element-plus/icons-vue'
 import client from '../api/client'
 import { useAuthStore } from '../stores/auth'
@@ -101,6 +101,10 @@ const jumpItems = computed<CmdItem[]>(() => {
     { key: 'nav-profile', label: '个人中心', icon: User, run: p('/profile') },
   ]
   if (auth.hasPerm('special:manage')) {
+    list.push({
+      key: 'nav-plan-dashboard', label: '工单看板', icon: TrendCharts,
+      run: p('/testing-plans/dashboard'),
+    })
     list.push({ key: 'nav-testing', label: '渗透测试工单', icon: Tickets, run: p('/testing-plans') })
     list.push({ key: 'nav-nonpen', label: '漏扫基线工单', icon: Aim, run: p('/nonpen-plans') })
   }

@@ -15,6 +15,22 @@ export function fmtDate(v?: string | null): string {
   return d.isValid() ? d.format('YYYY-MM-DD') : String(v)
 }
 
+/** 月日：MM-DD，空值回退 '-' */
+export function fmtMonthDay(v?: string | null): string {
+  if (!v) return '-'
+  const d = dayjs(v)
+  return d.isValid() ? d.format('MM-DD') : String(v)
+}
+
+/** 日期闭区间：start 至 end 的前一天（end 为开区间上界） */
+export function fmtDateRange(start?: string | null, endExclusive?: string | null): string {
+  if (!start) return '-'
+  if (!endExclusive) return fmtDate(start)
+  const end = dayjs(endExclusive)
+  if (!end.isValid()) return `${fmtDate(start)} 至 ${String(endExclusive)}`
+  return `${fmtDate(start)} 至 ${fmtDate(end.subtract(1, 'day').format('YYYY-MM-DD'))}`
+}
+
 /** 时间：HH:mm:ss，用于「最后保存于 …」等同日时间戳场景 */
 export function fmtTime(v?: Date | string | null): string {
   if (!v) return ''

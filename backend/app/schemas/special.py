@@ -169,6 +169,45 @@ class TestingPlanFilterOptionsOut(BaseModel):
     testers: list[TestingPlanTesterOption] = []
 
 
+class PlanDashboardBucket(BaseModel):
+    key: str
+    label: str
+    start: str
+    end: str
+    partial: bool
+    total: float
+    counts: dict[str, float]
+
+
+class PlanDashboardSeries(BaseModel):
+    name: str
+    total: int
+    is_other: bool = False
+
+
+class PlanDashboardOut(BaseModel):
+    granularity: str
+    dimension: str
+    calc: str
+    range_from: str
+    range_to: str
+    series: list[PlanDashboardSeries]
+    buckets: list[PlanDashboardBucket]
+    total: int
+    complete_periods: int
+    mean: float | None
+    baseline_low: float | None
+    baseline_high: float | None
+    peak_label: str | None
+    peak_total: float | None
+    recent_30d: int
+    only_penetration: int
+    linked_nonpen: int
+    missing_test_type: int
+    skipped: int
+    excluded_nonpen: int = 0
+
+
 class NonpenPlanIn(BaseModel):
     """漏扫基线工单（扫描类测试，与测试计划平级、独立统计）。"""
     system_name: str = Field(min_length=1, max_length=128)

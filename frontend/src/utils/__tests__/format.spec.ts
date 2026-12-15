@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { fmtDate, fmtDateTime, fmtSlaRemaining } from '../format'
+import { fmtDate, fmtDateRange, fmtDateTime, fmtMonthDay, fmtSlaRemaining } from '../format'
 
 describe('format 时间格式化', () => {
   it('fmtDateTime 格式化为 YYYY-MM-DD HH:mm', () => {
@@ -19,6 +19,12 @@ describe('format 时间格式化', () => {
   it('fmtDate 格式化为 YYYY-MM-DD，空值回退 "-"', () => {
     expect(fmtDate('2026-08-19T10:30:00')).toBe('2026-08-19')
     expect(fmtDate(undefined)).toBe('-')
+  })
+
+  it('fmtMonthDay / fmtDateRange 用于看板期间展示', () => {
+    expect(fmtMonthDay('2026-08-19')).toBe('08-19')
+    expect(fmtDateRange('2026-01-05', '2026-01-12')).toBe('2026-01-05 至 2026-01-11')
+    expect(fmtDateRange('2026-01-05', null)).toBe('2026-01-05')
   })
 
   // P1-1 SLA 剩余时长：唯一换算口径（天 + 小时 / 逾期前缀）

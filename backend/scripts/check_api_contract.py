@@ -46,6 +46,7 @@ MAPPING: dict[str, str] = {
     "RetestRound": "RetestRoundOut",
     "TestingPlan": "TestingPlanOut",
     "TestingPlanLocate": "TestingPlanLocateOut",
+    "PlanDashboard": "PlanDashboardOut",
     "Report": "ReportListOut",
     "ReportDetail": "ReportOut",
     "ReportSection": "SectionOut",

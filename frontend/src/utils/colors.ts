@@ -290,6 +290,7 @@ export const STAT_CARD_COLORS = {
   orange: 'var(--amber-11)',
   red: 'var(--red-11)',
   gray: 'var(--sage-11)',
+  violet: 'var(--violet-11)',
 } as const
 
 /* ============================================================

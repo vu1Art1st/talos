@@ -1,5 +1,6 @@
 """测试计划（渗透测试工单）API：列表/统计/Excel 导入导出与全生命周期流转，统一 special:manage 权限。"""
 import html as html_mod
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile
 from sqlalchemy import func, select, update
@@ -26,6 +27,7 @@ from app.schemas import (
     CompleteNoVulnIn,
     CompleteNoVulnOut,
     Page,
+    PlanDashboardOut,
     TestingPlanFilterOptionsOut,
     TestingPlanIn,
     TestingPlanLocateOut,
@@ -35,6 +37,7 @@ from app.schemas import (
 )
 from app.services import (
     plan_crud,
+    plan_dashboard_service,
     plan_io,
     plan_query,
     plan_service,
@@ -326,6 +329,33 @@ async def testing_plan_filter_options(
             TestingPlanTesterOption(id=user_id, name=realname or username, username=username)
             for user_id, realname, username in tester_rows
         ],
+    )
+
+
+@router.get("/testing-plans/dashboard", response_model=PlanDashboardOut)
+async def testing_plan_dashboard(
+    date_from: str = "",
+    date_to: str = "",
+    granularity: Literal["month", "week", "day"] = "month",
+    dimension: Literal["test_type", "department"] = "test_type",
+    department: str = "",
+    test_type: str = "",
+    kind: Literal["all", "only", "linked"] = "all",
+    calc: Literal["actual", "smooth"] = "actual",
+    _: User = Depends(require_perm("special:manage")),
+    session: AsyncSession = Depends(get_session),
+):
+    """工单提交趋势看板：按 ticket_time 聚合，返回预聚合桶与数据质量指标。"""
+    return await plan_dashboard_service.compute_plan_dashboard(
+        session,
+        date_from=date_from,
+        date_to=date_to,
+        granularity=granularity,
+        dimension=dimension,
+        department=department,
+        test_type=test_type,
+        kind=kind,
+        calc=calc,
     )
 
 

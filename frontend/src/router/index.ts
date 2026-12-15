@@ -61,6 +61,12 @@ const router = createRouter({
         { path: 'assets', name: 'assets', component: () => import('../views/AssetList.vue'), meta: { title: '资产管理' } },
         { path: 'assets/groups', name: 'asset-groups', component: () => import('../views/GroupList.vue'), meta: { title: '组织管理' } },
         { path: 'remote-testings', name: 'remote-testings', component: () => import('../views/RemoteTestingList.vue'), meta: { title: '远程检测' } },
+        {
+          path: 'testing-plans/dashboard',
+          name: 'testing-plan-dashboard',
+          component: () => import('../views/TestingPlanDashboard.vue'),
+          meta: { title: '工单看板' },
+        },
         { path: 'testing-plans', name: 'testing-plans', component: () => import('../views/TestingPlanList.vue'), meta: { title: '渗透测试工单' } },
         { path: 'nonpen-plans', name: 'nonpen-plans', component: () => import('../views/NonpenPlanList.vue'), meta: { title: '漏扫基线工单' } },
         { path: 'spring-actions', name: 'spring-actions', component: () => import('../views/SpringActionList.vue'), meta: { title: '春耕行动' } },

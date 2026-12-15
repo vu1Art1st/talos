@@ -29,6 +29,11 @@
                 :title="collapsed ? '个人待办' : undefined" @click="go('/todos')">
           <el-icon :size="15"><Finished /></el-icon><span v-if="!collapsed">个人待办</span>
         </button>
+        <button v-if="auth.hasPerm('special:manage')" class="nav-item"
+                :class="{ active: activeMenu === '/testing-plans/dashboard' }"
+                :title="collapsed ? '工单看板' : undefined" @click="go('/testing-plans/dashboard')">
+          <el-icon :size="15"><TrendCharts /></el-icon><span v-if="!collapsed">工单看板</span>
+        </button>
         <button v-if="auth.hasPerm('special:manage')" class="nav-item" :class="{ active: activeMenu === '/testing-plans' }"
                 :title="collapsed ? '渗透测试工单' : undefined" @click="go('/testing-plans')">
           <el-icon :size="15"><Tickets /></el-icon><span v-if="!collapsed">渗透测试工单</span>
@@ -201,7 +206,7 @@ import type { FormInstance, FormRules } from 'element-plus'
 import { resolveBackPath } from '../composables/useNavBack'
 import {
   Aim, ArrowLeft, Bell, Collection, Connection, DataLine, Document, Expand, Files, Finished, Flag, Fold, Key,
-  Memo, Menu, Monitor, OfficeBuilding, Search, Sunny, Tickets, Timer, User, Warning, Moon,
+  Memo, Menu, Monitor, OfficeBuilding, Search, Sunny, Tickets, Timer, TrendCharts, User, Warning, Moon,
 } from '@element-plus/icons-vue'
 import client from '../api/client'
 import BrandMark from '../components/BrandMark.vue'
@@ -245,9 +250,10 @@ onMounted(() => {
 })
 
 // 一级路径段高亮；组织管理使用完整路径
-const activeMenu = computed(() =>
-  route.path === '/assets/groups' ? route.path : '/' + route.path.split('/')[1],
-)
+const activeMenu = computed(() => {
+  if (route.path === '/assets/groups' || route.path === '/testing-plans/dashboard') return route.path
+  return '/' + route.path.split('/')[1]
+})
 function go(path: string) {
   closeMobileNav()
   if (route.path === path) return

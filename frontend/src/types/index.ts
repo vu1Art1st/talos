@@ -1052,6 +1052,61 @@ export interface PlanStats {
   vulns_by_month?: { month: string; count: number }[]
 }
 
+/** 工单看板时间粒度 */
+export type PlanDashboardGranularity = 'month' | 'week' | 'day'
+
+/** 工单看板堆叠维度 */
+export type PlanDashboardDimension = 'test_type' | 'department'
+
+/** 工单看板联动漏扫口径 */
+export type PlanDashboardKind = 'all' | 'only' | 'linked'
+
+/** 工单看板趋势口径 */
+export type PlanDashboardCalc = 'actual' | 'smooth'
+
+/** 工单看板展示形态 */
+export type PlanDashboardDisplay = 'bar' | 'area'
+
+export interface PlanDashboardBucket {
+  key: string
+  label: string
+  start: string
+  end: string
+  partial: boolean
+  total: number
+  counts: Record<string, number>
+}
+
+export interface PlanDashboardSeries {
+  name: string
+  total: number
+  is_other: boolean
+}
+
+/** 工单看板聚合响应（`GET /testing-plans/dashboard`） */
+export interface PlanDashboard {
+  granularity: string
+  dimension: string
+  calc: string
+  range_from: string
+  range_to: string
+  series: PlanDashboardSeries[]
+  buckets: PlanDashboardBucket[]
+  total: number
+  complete_periods: number
+  mean: number | null
+  baseline_low: number | null
+  baseline_high: number | null
+  peak_label: string | null
+  peak_total: number | null
+  recent_30d: number
+  only_penetration: number
+  linked_nonpen: number
+  missing_test_type: number
+  skipped: number
+  excluded_nonpen: number
+}
+
 // ---------- 聚合筛选（条件树：分组嵌套 + 组内/组间 且或非） ----------
 
 /** 聚合筛选字段的枚举/字典候选 */
