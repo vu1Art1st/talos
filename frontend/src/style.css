@@ -45,7 +45,7 @@
   --color-accent-800: var(--sky-11);
   --color-accent-900: var(--sky-12);
 
-  /* 所有历史字号类统一收敛到 12 / 14 / 16px。 */
+  /* 所有历史字号类统一收敛到 12 / 14 / 16px，关键指标使用 20px。 */
   --text-2xs: 12px;
   --text-2xs--line-height: 18px;
   --text-xs: 12px;
@@ -60,9 +60,11 @@
   --text-xl--line-height: 24px;
   --text-2xl: 16px;
   --text-2xl--line-height: 24px;
+  --text-kpi: 20px;
+  --text-kpi--line-height: 28px;
 
-  --radius-card: 8px;
-  --radius-control: 4px;
+  --radius-card: 10px;
+  --radius-control: 7px;
   --radius-overlay: 8px;
   --radius-sm: 4px;
   --radius-md: 4px;
@@ -71,8 +73,8 @@
   --radius-2xl: 8px;
   --radius-3xl: 8px;
 
-  --shadow-card: none;
-  --shadow-pop: 0 8px 24px var(--sage-a7);
+  --shadow-card: var(--tl-shadow-card);
+  --shadow-pop: 0 8px 24px var(--slate-a7);
 
   --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
     'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
@@ -81,22 +83,24 @@
 
 /* Radix UI Colors 语义令牌层。 */
 :root {
-  --tl-bg: var(--sage-2);
-  --tl-surface: var(--sage-1);
-  --tl-surface-2: var(--sage-3);
-  --tl-surface-3: var(--sage-4);
-  --tl-border: var(--sage-6);
-  --tl-border-strong: var(--sage-7);
-  --tl-text-strong: var(--sage-12);
-  --tl-text-1: var(--sage-11);
-  --tl-text-2: var(--sage-11);
-  --tl-text-3: var(--sage-10);
+  --tl-bg: var(--slate-2);
+  --tl-surface: var(--slate-1);
+  --tl-surface-2: var(--slate-3);
+  --tl-surface-3: var(--slate-4);
+  --tl-border: var(--slate-6);
+  --tl-border-strong: var(--slate-7);
+  --tl-text-strong: var(--slate-12);
+  --tl-text-1: var(--slate-11);
+  --tl-text-2: var(--slate-11);
+  --tl-text-3: var(--slate-10);
 
   --tl-primary: var(--jade-9);
   --tl-primary-hover: var(--jade-10);
   --tl-primary-text: var(--jade-11);
+  --tl-brand-on-soft: var(--jade-12);
+  --tl-brand-grad: linear-gradient(135deg, var(--jade-8), var(--jade-10));
   --tl-primary-soft: var(--jade-3);
-  --tl-on-primary: var(--sage-12);
+  --tl-on-primary: var(--slate-12);
   --tl-accent: var(--sky-11);
   --tl-focus: var(--jade-8);
 
@@ -109,21 +113,23 @@
   --tl-info: var(--blue-11);
   --tl-blue: var(--sky-11);
 
-  --tl-gray-0: var(--sage-1);
-  --tl-gray-50: var(--sage-2);
-  --tl-gray-100: var(--sage-3);
-  --tl-gray-200: var(--sage-6);
-  --tl-gray-300: var(--sage-7);
-  --tl-gray-400: var(--sage-10);
-  --tl-gray-500: var(--sage-10);
-  --tl-gray-600: var(--sage-11);
-  --tl-gray-700: var(--sage-11);
-  --tl-gray-800: var(--sage-12);
-  --tl-gray-900: var(--sage-12);
+  --tl-gray-0: var(--slate-1);
+  --tl-gray-50: var(--slate-2);
+  --tl-gray-100: var(--slate-3);
+  --tl-gray-200: var(--slate-6);
+  --tl-gray-300: var(--slate-7);
+  --tl-gray-400: var(--slate-10);
+  --tl-gray-500: var(--slate-10);
+  --tl-gray-600: var(--slate-11);
+  --tl-gray-700: var(--slate-11);
+  --tl-gray-800: var(--slate-12);
+  --tl-gray-900: var(--slate-12);
 
   --tl-mono: ui-monospace, 'Cascadia Code', 'JetBrains Mono', Consolas, monospace;
   --tl-brand-accent: var(--jade-11);
-  --tl-shadow-pop: 0 8px 24px var(--sage-a7);
+  --tl-shadow-pop: 0 8px 24px var(--slate-a7);
+  --tl-shadow-card: 0 1px 2px var(--black-a2), 0 8px 24px var(--jade-a2);
+  --tl-shadow-card-hover: 0 2px 4px var(--black-a3), 0 14px 32px var(--jade-a3);
 
   --el-color-primary: var(--jade-9);
   --el-color-primary-light-1: var(--jade-10);
@@ -141,53 +147,58 @@
   --el-color-danger: var(--red-9);
   --el-color-error: var(--red-9);
   --el-color-info: var(--blue-9);
-  --el-border-radius-base: 4px;
+  --el-border-radius-base: 7px;
   --el-border-radius-small: 4px;
   --el-font-size-base: 14px;
   --el-text-color-primary: var(--tl-text-strong);
   --el-text-color-regular: var(--tl-text-1);
   --el-text-color-secondary: var(--tl-text-3);
   --el-text-color-placeholder: var(--tl-text-3);
-  --el-border-color: var(--sage-7);
-  --el-border-color-light: var(--sage-6);
-  --el-border-color-lighter: var(--sage-6);
-  --el-bg-color: var(--sage-1);
-  --el-bg-color-page: var(--sage-2);
-  --el-bg-color-overlay: var(--sage-1);
-  --el-fill-color-blank: var(--sage-1);
-  --el-fill-color: var(--sage-3);
-  --el-fill-color-light: var(--sage-3);
-  --el-fill-color-lighter: var(--sage-2);
-  --el-fill-color-dark: var(--sage-4);
-  --el-fill-color-darker: var(--sage-5);
-  --el-disabled-bg-color: var(--sage-3);
+  --el-border-color: var(--slate-7);
+  --el-border-color-light: var(--slate-6);
+  --el-border-color-lighter: var(--slate-6);
+  --el-bg-color: var(--slate-1);
+  --el-bg-color-page: var(--slate-2);
+  --el-bg-color-overlay: var(--slate-1);
+  --el-fill-color-blank: var(--slate-1);
+  --el-fill-color: var(--slate-3);
+  --el-fill-color-light: var(--slate-3);
+  --el-fill-color-lighter: var(--slate-2);
+  --el-fill-color-dark: var(--slate-4);
+  --el-fill-color-darker: var(--slate-5);
+  --el-disabled-bg-color: var(--slate-3);
   --el-disabled-text-color: var(--tl-text-3);
   --el-transition-duration: 250ms;
   --el-transition-function-ease-out: cubic-bezier(0, 0, .2, 1);
-  --tl-table-stripe: var(--sage-2);
-  --tl-table-head: var(--sage-3);
-  --tl-table-hover: var(--sage-4);
+  --tl-table-stripe: var(--slate-2);
+  --tl-table-head: var(--slate-3);
+  --tl-table-hover: var(--slate-4);
   --tl-table-focus: var(--jade-3);
 }
 
 html.dark {
-  --tl-bg: var(--sage-1);
-  --tl-surface: var(--sage-2);
-  --tl-surface-2: var(--sage-3);
-  --tl-surface-3: var(--sage-4);
-  --tl-text-strong: var(--sage-12);
-  --tl-text-1: var(--sage-12);
-  --tl-text-2: var(--sage-11);
-  --tl-text-3: var(--sage-11);
-  --tl-on-primary: var(--sage-1);
-  --tl-table-stripe: var(--sage-3);
-  --tl-table-head: var(--sage-3);
-  --tl-table-hover: var(--sage-4);
-  --el-bg-color: var(--sage-2);
-  --el-bg-color-page: var(--sage-1);
-  --el-bg-color-overlay: var(--sage-2);
-  --el-fill-color-blank: var(--sage-2);
-  --el-fill-color-lighter: var(--sage-3);
+  --tl-bg: var(--slate-1);
+  --tl-surface: var(--slate-2);
+  --tl-surface-2: var(--slate-3);
+  --tl-surface-3: var(--slate-4);
+  --tl-text-strong: var(--slate-12);
+  --tl-text-1: var(--slate-12);
+  --tl-text-2: var(--slate-11);
+  --tl-text-3: var(--slate-11);
+  --tl-brand-on-soft: var(--jade-12);
+  --tl-brand-grad: linear-gradient(135deg, var(--jade-10), var(--jade-11));
+  --tl-on-primary: var(--slate-1);
+  --tl-shadow-pop: 0 24px 56px var(--black-a9);
+  --tl-shadow-card: 0 1px 2px var(--black-a5), 0 10px 28px var(--black-a4);
+  --tl-shadow-card-hover: 0 2px 6px var(--black-a6), 0 16px 36px var(--jade-a3);
+  --tl-table-stripe: var(--slate-3);
+  --tl-table-head: var(--slate-3);
+  --tl-table-hover: var(--slate-4);
+  --el-bg-color: var(--slate-2);
+  --el-bg-color-page: var(--slate-1);
+  --el-bg-color-overlay: var(--slate-2);
+  --el-fill-color-blank: var(--slate-2);
+  --el-fill-color-lighter: var(--slate-3);
   --el-text-color-primary: var(--tl-text-strong);
   --el-text-color-regular: var(--tl-text-1);
   --el-text-color-secondary: var(--tl-text-2);
@@ -224,7 +235,7 @@ html.dark { color-scheme: dark; }
 /* ============ 卡片：细边框分层，无 hover 上浮无光晕 ============ */
 .el-card {
   border: 0.5px solid var(--tl-border);
-  border-radius: 8px;
+  border-radius: 10px;
 }
 .el-card__header { font-weight: 600; font-size: 16px; }
 .el-card__header,
@@ -376,7 +387,7 @@ html.dark { color-scheme: dark; }
   line-height: 18px;
   border-radius: 4px;
   background: var(--jade-a3);
-  color: var(--tl-success);
+  color: var(--tl-brand-on-soft);
   border: 0.5px solid var(--jade-a6);
   vertical-align: 1px;
 }
@@ -487,14 +498,14 @@ html.dark { color-scheme: dark; }
   font-size: 12px;
   line-height: 16px;
   border-radius: 4px;
-  background: var(--sage-a4);
+  background: var(--slate-a4);
 }
 
 /* ============ 统计概览折叠卡 ============ */
 .tl-collapse {
   --el-collapse-border-color: transparent;
   border: 0.5px solid var(--tl-border);
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--tl-surface);
   overflow: hidden;
 }
@@ -519,7 +530,8 @@ html.dark { color-scheme: dark; }
   padding: 10px 12px;
   background: var(--tl-surface);
   border: 0.5px solid var(--tl-border);
-  border-radius: 8px;
+  border-radius: 10px;
+  box-shadow: var(--tl-shadow-card);
   margin-bottom: 12px;
 }
 .tl-search-field { flex: 1 1 190px; min-width: 175px; max-width: 250px; }
@@ -587,7 +599,7 @@ html.dark { color-scheme: dark; }
 }
 
 .el-button {
-  border-radius: 4px;
+  border-radius: 7px;
 }
 
 .border {
@@ -607,7 +619,7 @@ html.dark { color-scheme: dark; }
 .el-upload-dragger,
 .el-pagination button,
 .el-pager li {
-  border-radius: 4px;
+  border-radius: 7px;
 }
 
 .el-button--primary:not(.is-link):not(.is-text) {
@@ -617,12 +629,28 @@ html.dark { color-scheme: dark; }
   --el-button-hover-text-color: var(--tl-on-primary);
   --el-button-hover-bg-color: var(--tl-primary-hover);
   --el-button-hover-border-color: var(--tl-primary-hover);
+  --el-button-active-text-color: var(--tl-on-primary);
+  --el-button-active-border-color: transparent;
+}
+
+.el-button--primary:not(.is-link):not(.is-text):not(.is-plain):not(.is-disabled) {
+  border-color: transparent;
+  background: var(--tl-brand-grad);
+  color: var(--tl-on-primary);
+  box-shadow: 0 6px 18px var(--jade-a5);
+}
+
+.el-button--primary:not(.is-link):not(.is-text):not(.is-plain):not(.is-disabled):hover,
+.el-button--primary:not(.is-link):not(.is-text):not(.is-plain):not(.is-disabled):active {
+  border-color: transparent;
+  background: var(--tl-brand-grad);
+  color: var(--tl-on-primary);
 }
 
 .el-button--primary.is-link,
 .el-button--primary.is-text {
   --el-button-text-color: var(--tl-primary-text);
-  --el-button-hover-link-text-color: var(--jade-12);
+  --el-button-hover-link-text-color: var(--tl-brand-on-soft);
 }
 
 .el-button--danger.is-link,
@@ -640,7 +668,7 @@ html.dark { color-scheme: dark; }
 .el-button--success.is-link,
 .el-button--success.is-text {
   --el-button-text-color: var(--jade-11);
-  --el-button-hover-link-text-color: var(--jade-12);
+  --el-button-hover-link-text-color: var(--tl-brand-on-soft);
 }
 
 .el-input__wrapper,
@@ -681,7 +709,7 @@ html.dark { color-scheme: dark; }
 
 .icon-btn {
   border: 0.5px solid var(--tl-border);
-  border-radius: 4px;
+  border-radius: 7px;
   background: var(--tl-surface);
   color: var(--tl-text-2);
 }
@@ -696,7 +724,7 @@ html.dark { color-scheme: dark; }
 }
 
 .el-overlay {
-  background-color: var(--sage-a6);
+  background-color: var(--slate-a6);
 }
 
 button:focus-visible,

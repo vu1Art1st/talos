@@ -474,7 +474,7 @@ async function changePassword() {
   padding: 6px 9px;
   margin: 1px 0;
   border: 0;
-  border-radius: 4px;
+  border-radius: 7px;
   background: transparent;
   color: var(--tl-text-2);
   font: inherit;
@@ -487,7 +487,7 @@ async function changePassword() {
 .nav-item:hover { background: var(--tl-surface-2); color: var(--tl-text-1); }
 .nav-item.active {
   background: var(--jade-a3);
-  color: var(--tl-primary-text);
+  color: var(--tl-brand-on-soft);
   font-weight: 600;
 }
 .tl-nav {
@@ -530,7 +530,7 @@ async function changePassword() {
   gap: 3px;
   padding: 3px 8px;
   border: 0;
-  border-radius: 4px;
+  border-radius: 7px;
   background: transparent;
   color: var(--tl-text-2);
   font: inherit;
@@ -555,7 +555,7 @@ async function changePassword() {
   gap: 8px;
   width: 200px;
   padding: 5.5px 10px;
-  border-radius: 4px;
+  border-radius: 7px;
   border: 0.5px solid var(--tl-border);
   background: var(--tl-surface);
   color: var(--tl-text-3);
@@ -571,7 +571,7 @@ async function changePassword() {
 .icon-btn {
   width: 30px;
   height: 30px;
-  border-radius: 4px;
+  border-radius: 7px;
   border: 0.5px solid var(--tl-border);
   background: var(--tl-surface);
   color: var(--tl-text-2);
@@ -605,7 +605,7 @@ async function changePassword() {
     position: fixed;
     inset: 0;
     z-index: 59;
-    background: var(--sage-a6);
+    background: var(--slate-a6);
   }
   .icon-btn.mobile-menu-btn {
     display: inline-flex;

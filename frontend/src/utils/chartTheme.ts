@@ -20,6 +20,8 @@ import {
   rubyDark,
   sage,
   sageDark,
+  slate,
+  slateDark,
   sky,
   skyDark,
   teal,
@@ -43,12 +45,12 @@ export function chartPalette(dark: boolean): string[] {
 }
 
 export function chartNeutral(dark: boolean) {
-  const scale = dark ? sageDark : sage
+  const scale = dark ? slateDark : slate
   return {
-    text: scale.sage12,
-    muted: scale.sage11,
-    split: scale.sage6,
-    surface: scale.sage2,
+    text: scale.slate12,
+    muted: scale.slate11,
+    split: scale.slate6,
+    surface: scale.slate2,
   }
 }
 
@@ -107,7 +109,7 @@ function makeTheme(dark: boolean) {
       borderWidth: 0.5,
       padding: [10, 14],
       textStyle: { color: neutral.text, fontSize: 14 },
-      extraCssText: 'box-shadow: 0 8px 24px var(--sage-a7); border-radius: 8px;',
+      extraCssText: 'box-shadow: 0 8px 24px var(--slate-a7); border-radius: 8px;',
     },
     categoryAxis: {
       axisLine: { lineStyle: { color: neutral.split, width: 0.5 } },

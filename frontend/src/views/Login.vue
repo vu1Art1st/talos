@@ -131,9 +131,9 @@ async function onLogin() {
   position: fixed;
   inset: 0;
   pointer-events: none;
-  background-image: radial-gradient(var(--sage-a6) 0.5px, transparent 0.5px);
+  background-image: radial-gradient(var(--jade-a6) 0.5px, transparent 0.5px);
   background-size: 22px 22px;
-  mask-image: radial-gradient(ellipse at center, var(--sage-a8), transparent 76%);
+  mask-image: radial-gradient(ellipse at center, var(--jade-a8), transparent 76%);
 }
 
 .login-orb {
@@ -179,7 +179,7 @@ async function onLogin() {
   height: 32px;
   padding: 0;
   border: 0.5px solid var(--tl-border);
-  border-radius: 4px;
+  border-radius: 7px;
   background: var(--tl-surface);
   color: var(--tl-text-2);
   transition: background-color 250ms ease-out, border-color 250ms ease-out, color 250ms ease-out;
@@ -196,7 +196,7 @@ async function onLogin() {
   background: var(--tl-surface);
   border: 0.5px solid var(--tl-border);
   border-radius: 8px;
-  box-shadow: 0 20px 56px var(--sage-a7);
+  box-shadow: var(--tl-shadow-pop);
 }
 
 .corner {
@@ -234,7 +234,7 @@ async function onLogin() {
   align-items: center;
   gap: 5px;
   font-size: 12px;
-  color: var(--tl-primary-text);
+  color: var(--tl-brand-on-soft);
   background: var(--jade-a3);
   border: 0.5px solid var(--jade-a5);
   border-radius: 4px;
@@ -257,7 +257,7 @@ async function onLogin() {
   display: none;
 }
 .field :deep(.el-input__wrapper) {
-  height: 44px; border-radius: 4px;
+  height: 44px; border-radius: 7px;
   background: var(--lp-field-bg);
   border: 0.5px solid var(--tl-border);
   box-shadow: none;
@@ -275,20 +275,20 @@ async function onLogin() {
 .login-btn {
   height: 44px;
   border: none;
-  border-radius: 4px;
+  border-radius: 7px;
   font-size: 14px;
   font-weight: 600;
   letter-spacing: 0;
   color: var(--tl-on-primary);
-  background: linear-gradient(135deg, var(--jade-9), var(--jade-10) 55%, var(--jade-11));
-  box-shadow: 0 6px 16px var(--jade-a5);
+  background: var(--tl-brand-grad);
+  box-shadow: 0 6px 18px var(--jade-a5);
   transition: filter 250ms ease-out, box-shadow 250ms ease-out;
 }
 .login-btn:hover {
   color: var(--tl-on-primary);
-  background: linear-gradient(135deg, var(--jade-9), var(--jade-10) 55%, var(--jade-11));
+  background: var(--tl-brand-grad);
   filter: brightness(1.04);
-  box-shadow: 0 8px 20px var(--jade-a6);
+  box-shadow: 0 6px 18px var(--jade-a5);
 }
 
 .capability-divider {
@@ -406,7 +406,7 @@ async function onLogin() {
   padding: 3px 8px;
   border: 0.5px solid var(--tl-border);
   border-radius: 4px;
-  background: var(--sage-a3);
+  background: var(--slate-a3);
 }
 @media (max-width: 760px) {
   .login-slogan,
