@@ -3,7 +3,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict
 
-from .common import OptAffectedUrl, OptHtmlStr
+from .common import OptAffectedUrl, OptHtmlStr, UserBrief
 
 
 class ImportRecordOut(BaseModel):
@@ -70,12 +70,43 @@ class ImportConfirmIn(BaseModel):
     report_id: int | None = None  # 入库后自动追加为该报告的漏洞章节
     testing_plan_id: int | None = None  # 显式关联测试计划；报告格式未指定时按系统名自动匹配/创建
     allow_duplicate: bool = False  # 用户已确认“继续导入相同报告”
+    tester_user_ids: list[int] = []  # 用户确认追加为工单认领者的系统账号
+
+
+class BatchTesterSelectionIn(BaseModel):
+    batch_id: int
+    user_ids: list[int] = []
 
 
 class BatchConfirmIn(BaseModel):
     batch_ids: list[int]  # 待批量确认的导入批次（服务端去重）
     testing_plan_id: int | None = None  # 统一关联的渗透测试工单
     asset_id: int | None = None  # 统一入库到已有资产（随工单联动默认，可覆盖）
+    tester_selections: list[BatchTesterSelectionIn] = []  # 按批次显式选择追加的认领者
+
+
+class ImportTesterPreviewIn(BaseModel):
+    batch_ids: list[int]
+    testing_plan_id: int | None = None
+
+
+class ImportTesterCandidateOut(UserBrief):
+    batch_ids: list[int] = []
+
+
+class ImportTesterPreviewGroupOut(BaseModel):
+    plan_id: int | None = None
+    ticket_id: str = ""
+    system_name: str = ""
+    will_create_plan: bool = False
+    batch_ids: list[int] = []
+    existing_testers: list[UserBrief] = []
+    candidates: list[ImportTesterCandidateOut] = []
+    unmatched_names: list[str] = []
+
+
+class ImportTesterPreviewOut(BaseModel):
+    groups: list[ImportTesterPreviewGroupOut] = []
 
 
 class ImportDuplicateReportOut(BaseModel):

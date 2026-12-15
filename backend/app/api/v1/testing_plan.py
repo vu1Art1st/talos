@@ -33,7 +33,14 @@ from app.schemas import (
     TestingPlanTesterOption,
     TestingPlanUpdateIn,
 )
-from app.services import plan_crud, plan_io, plan_query, plan_service, vul_service
+from app.services import (
+    plan_crud,
+    plan_io,
+    plan_query,
+    plan_service,
+    report_personnel,
+    vul_service,
+)
 from app.services.audit_service import audit
 from app.services.notify_service import notify
 
@@ -386,8 +393,7 @@ async def claim_testing_plan(
     row = await plan_service.get_plan_for_update(session, row_id)
     if row is None:
         raise HTTPException(404, "渗透测试工单不存在")
-    if all(u.id != user.id for u in row.testers):
-        row.testers.append(user)
+    await plan_service.add_plan_testers(session, row, [user])
     if row.status == 10:
         row.status = 20
     await session.commit()
@@ -412,7 +418,7 @@ async def quit_testing_plan(
     if row is None:
         raise HTTPException(404, "渗透测试工单不存在")
     old_status = row.status
-    row.testers = [u for u in row.testers if u.id != user.id]
+    await plan_service.remove_plan_tester(session, row, user)
     rolled_back = await plan_service.can_reset_to_untested(session, row)
     if rolled_back:
         row.status = PlanStatus.UNTESTED
@@ -467,11 +473,12 @@ async def _create_no_vul_report(
     report = Report(
         title=candidate,
         project_name=plan.system_name,
-        author=user.realname or user.username,
+        author=report_personnel.build_auto_author(plan),
         test_start=test_start,
         test_end=today,
         testing_plan_id=plan.id,
         creator_id=user.id,
+        auto_testers=True,
     )
     report.sections.append(ReportSection(
         order=0, title="测试结论",

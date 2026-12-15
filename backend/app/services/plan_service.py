@@ -2,7 +2,7 @@
 from app.core.timeutil import now
 
 from fastapi import HTTPException
-from sqlalchemy import and_, case, exists, func, select
+from sqlalchemy import and_, case, delete, exists, func, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -15,6 +15,7 @@ from app.models import (
     TestingPlanRetestRound,
     User,
     Vul,
+    testing_plan_testers,
 )
 
 
@@ -48,6 +49,58 @@ async def get_plan_for_update(session: AsyncSession, plan_id: int) -> TestingPla
         .execution_options(populate_existing=True)
     )
     return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def add_plan_testers(
+    session: AsyncSession,
+    plan: TestingPlan,
+    users: list[User],
+) -> list[User]:
+    """按传入顺序追加认领者；历史 NULL 记录保持不动，新记录分配递增序号。"""
+    existing_ids = {user.id for user in plan.testers}
+    pending: list[User] = []
+    seen = set(existing_ids)
+    for user in users:
+        if user.id in seen:
+            continue
+        seen.add(user.id)
+        pending.append(user)
+    if not pending:
+        return []
+    max_order = await session.scalar(
+        select(func.max(testing_plan_testers.c.claim_order)).where(
+            testing_plan_testers.c.testing_plan_id == plan.id,
+        )
+    )
+    start = (max_order or 0) + 1
+    await session.execute(
+        insert(testing_plan_testers),
+        [
+            {
+                "testing_plan_id": plan.id,
+                "user_id": user.id,
+                "claim_order": start + index,
+            }
+            for index, user in enumerate(pending)
+        ],
+    )
+    await session.refresh(plan, attribute_names=["testers"])
+    return pending
+
+
+async def remove_plan_tester(
+    session: AsyncSession,
+    plan: TestingPlan,
+    user: User,
+) -> None:
+    """删除认领关系；重新认领时由 add_plan_testers 追加到末尾。"""
+    await session.execute(
+        delete(testing_plan_testers).where(
+            testing_plan_testers.c.testing_plan_id == plan.id,
+            testing_plan_testers.c.user_id == user.id,
+        )
+    )
+    await session.refresh(plan, attribute_names=["testers"])
 
 
 async def plan_has_progress(session: AsyncSession, plan_id: int) -> bool:

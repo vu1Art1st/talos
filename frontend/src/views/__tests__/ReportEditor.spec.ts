@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
 import { createPinia } from 'pinia'
 
@@ -42,7 +42,7 @@ import ReportEditor from '../ReportEditor.vue'
 function reportFixture() {
   return {
     id: 1, title: '商城系统渗透测试报告', project_name: '商城系统', customer: '',
-    author: '', test_start: '', test_end: '', target_ip: '',
+    author: '邢博宇、管理员、许宁安', test_start: '', test_end: '', target_ip: '',
     revision: 0, version: 1, actual_mandays: 0, testing_plan_id: null,
     sections: [{ id: 1, order: 0, title: '测试结论', content_html: '<p>结论</p>', vul_id: null }],
   }
@@ -95,6 +95,27 @@ describe('ReportEditor 视图', () => {
       expectedUrls: ['/reports/1'],
       expectedTexts: ['测试结论', '已保存'],
     })
+    wrapper.unmount()
+  })
+
+  it('报告作者只读展示自动结果，不再加载用户选项', async () => {
+    const wrapper = mount(ReportEditor, {
+      global: {
+        plugins: [ElementPlus, createPinia()],
+        stubs: {
+          RichEditor: { template: '<div class="rich-stub" />' },
+          VulnFormPanel: { template: '<div class="vuln-stub" />' },
+          VulnRetestPanel: { template: '<div class="retest-stub" />' },
+          FilePreviewDialog: { template: '<div class="file-preview-stub" />' },
+        },
+      },
+    })
+    await flushPromises()
+
+    const authorInput = wrapper.find('input[readonly]')
+    expect(authorInput.exists()).toBe(true)
+    expect((authorInput.element as HTMLInputElement).value).toBe('邢博宇、管理员、许宁安')
+    expect(getMock.mock.calls.some(([url]) => url === '/users/options')).toBe(false)
     wrapper.unmount()
   })
 })

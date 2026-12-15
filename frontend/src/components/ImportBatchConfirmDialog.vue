@@ -2,27 +2,34 @@
   <el-dialog
     :model-value="modelValue"
     :close-on-click-modal="false"
-    title="批量关联工单并确认"
+    :title="step === 'options' ? '批量关联工单并确认' : '确认工单认领者'"
     width="640px"
     @update:model-value="(v: boolean) => emit('update:modelValue', v)"
   >
-    <div class="flex flex-wrap items-center gap-3">
-      <el-select v-model="planId" filterable clearable placeholder="关联渗透测试工单（可选）"
-                 class="flex-1 min-w-40" size="small">
-        <el-option v-for="p in plans" :key="p.id" :label="planLabel(p)" :value="p.id" />
-      </el-select>
-      <el-select v-model="assetId" filterable clearable placeholder="入库到已有资产（可选）"
-                 class="flex-1 min-w-40" size="small">
-        <el-option v-for="a in filteredAssets" :key="a.id" :label="a.name" :value="a.id" />
-      </el-select>
-    </div>
-    <div class="mt-3 text-xs text-gray-400 leading-5">
-      将一次性确认所选 {{ batchIds.length }} 个批次并自动生成报告；所选批次的全部已解析记录将入库，
-      同一工单下相同名称的漏洞自动去重合并。未选择工单时按系统名自动匹配/创建计划与资产。
-    </div>
+    <template v-if="step === 'options'">
+      <div class="flex flex-wrap items-center gap-3">
+        <el-select v-model="planId" filterable clearable placeholder="关联渗透测试工单（可选）"
+                   class="flex-1 min-w-40" size="small">
+          <el-option v-for="p in plans" :key="p.id" :label="planLabel(p)" :value="p.id" />
+        </el-select>
+        <el-select v-model="assetId" filterable clearable placeholder="入库到已有资产（可选）"
+                   class="flex-1 min-w-40" size="small">
+          <el-option v-for="a in filteredAssets" :key="a.id" :label="a.name" :value="a.id" />
+        </el-select>
+      </div>
+      <div class="mt-3 text-xs text-gray-400 leading-5">
+        将一次性确认所选 {{ batchIds.length }} 个批次并自动生成报告；所选批次的全部已解析记录将入库，
+        同一工单下相同名称的漏洞自动去重合并。未选择工单时按系统名自动匹配/创建计划与资产。
+      </div>
+    </template>
+    <ImportTesterConfirmPanel v-else ref="testerPanelRef" :groups="testerGroups" />
     <template #footer>
-      <el-button :disabled="submitting" @click="emit('update:modelValue', false)">取消</el-button>
-      <el-button type="primary" :loading="submitting" @click="submit">确认入库</el-button>
+      <el-button :disabled="submitting" @click="handleCancel">
+        {{ step === 'options' ? '取消' : '返回' }}
+      </el-button>
+      <el-button type="primary" :loading="submitting" @click="step === 'options' ? submit() : confirmTesters()">
+        确认入库
+      </el-button>
     </template>
   </el-dialog>
 
@@ -52,8 +59,16 @@ export interface BatchConfirmResult {
 import { ref, watch } from 'vue'
 import client from '../api/client'
 import ImportLevelMismatchDialog from './ImportLevelMismatchDialog.vue'
+import ImportTesterConfirmPanel from './ImportTesterConfirmPanel.vue'
 import { usePlanAssetLink } from '../composables/usePlanAssetLink'
-import type { Asset, ImportLevelMismatch, Items, TestingPlan } from '../types'
+import type {
+  Asset,
+  ImportLevelMismatch,
+  ImportTesterPreviewGroup,
+  ImportTesterSelection,
+  Items,
+  TestingPlan,
+} from '../types'
 
 const props = defineProps<{
   modelValue: boolean
@@ -67,6 +82,9 @@ const emit = defineEmits<{
 const plans = ref<TestingPlan[]>([])
 const assets = ref<Asset[]>([])
 const submitting = ref(false)
+const step = ref<'options' | 'testers'>('options')
+const testerGroups = ref<ImportTesterPreviewGroup[]>([])
+const testerPanelRef = ref<InstanceType<typeof ImportTesterConfirmPanel> | null>(null)
 // 等级不一致提醒：批量入库前先检查并强制确认一次
 const mismatchItems = ref<ImportLevelMismatch[]>([])
 const mismatchVisible = ref(false)
@@ -99,7 +117,7 @@ async function submit() {
       mismatchVisible.value = true
       return
     }
-    await doSubmit()
+    await prepareTesters()
   } finally {
     submitting.value = false
   }
@@ -109,26 +127,62 @@ async function onMismatchConfirm() {
   mismatchVisible.value = false
   submitting.value = true
   try {
-    await doSubmit()
+    await prepareTesters()
   } finally {
     submitting.value = false
   }
 }
 
-async function doSubmit() {
+async function prepareTesters() {
+  const { data } = await client.post<{ groups: ImportTesterPreviewGroup[] }>('/imports/tester-preview', {
+    batch_ids: props.batchIds,
+    testing_plan_id: planId.value,
+  })
+  if (data.groups.length) {
+    testerGroups.value = data.groups
+    step.value = 'testers'
+    return
+  }
+  await doSubmit([])
+}
+
+async function confirmTesters() {
+  if (submitting.value) return
+  const selections = testerPanelRef.value?.buildSelections() ?? []
+  submitting.value = true
+  try {
+    await doSubmit(selections)
+  } finally {
+    submitting.value = false
+  }
+}
+
+async function doSubmit(selections: ImportTesterSelection[]) {
   const { data } = await client.post('/imports/batch-confirm', {
     batch_ids: props.batchIds,
     testing_plan_id: planId.value,
     asset_id: assetId.value,
+    tester_selections: selections,
   })
   emit('success', data as BatchConfirmResult)
+}
+
+function handleCancel() {
+  if (step.value === 'testers') {
+    step.value = 'options'
+    return
+  }
+  emit('update:modelValue', false)
 }
 
 watch(
   () => props.modelValue,
   async (v) => {
     if (!v) return
+    step.value = 'options'
+    testerGroups.value = []
     if (!plans.value.length || !assets.value.length) await loadOptions()
   },
+  { immediate: true },
 )
 </script>

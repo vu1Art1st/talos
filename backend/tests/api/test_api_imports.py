@@ -499,9 +499,23 @@ async def test_import_report_fields_and_auto_export(client: AsyncClient, auth: d
     assert detail["batch"]["doc_kind"] == "report", detail
     rec_ids = [r["id"] for r in detail["records"]]
 
+    preview = await client.post(
+        "/api/v1/imports/tester-preview", headers=auth,
+        json={"batch_ids": [batch_id]},
+    )
+    assert preview.status_code == 200, preview.text
+    groups = preview.json()["groups"]
+    assert len(groups) == 1
+    group = groups[0]
+    assert group["plan_id"] is None
+    assert group["will_create_plan"] is True
+    assert group["existing_testers"] == []
+    assert [c["realname"] for c in group["candidates"]] == ["管理员", "许宁安", "薛田泽"]
+    selected_ids = [c["id"] for c in group["candidates"]]
+
     resp = await client.post(
         f"/api/v1/imports/{batch_id}/confirm", headers=auth,
-        json={"record_ids": rec_ids},
+        json={"record_ids": rec_ids, "tester_user_ids": selected_ids},
     )
     assert resp.status_code == 200, resp.text
 
@@ -511,6 +525,12 @@ async def test_import_report_fields_and_auto_export(client: AsyncClient, auth: d
     assert reports, "未自动创建报告"
     report = (await client.get(f"/api/v1/reports/{reports[0]['id']}", headers=auth)).json()
     plan = (await client.get(f"/api/v1/testing-plans/{report['testing_plan_id']}", headers=auth)).json()
+    from app.db import async_session_maker
+    from app.models import Report
+
+    async with async_session_maker() as session:
+        report_row = await session.get(Report, report["id"])
+        assert report_row is not None and report_row.auto_testers is False
     assert {u["realname"] for u in plan["testers"]} == {"管理员", "许宁安", "薛田泽"}
     assert {u["username"] for u in plan["testers"]} >= {"admin", "xna", "xtz"}
 
@@ -549,6 +569,208 @@ async def test_import_report_fields_and_auto_export(client: AsyncClient, auth: d
     dl = await client.get(f"/api/v1/reports/exports/{job['id']}/download", headers=auth)
     assert dl.status_code == 200, dl.text
     assert len(dl.content) > 0
+
+
+async def test_import_tester_preview_existing_and_partial_selection(
+    client: AsyncClient, auth: dict,
+):
+    """预览展示已有认领者与候选；确认时只追加勾选人员，保留原认领者。"""
+    created_user_ids: dict[str, int] = {}
+    for username, realname in (
+        ("claim_preview_a", "认领候选甲"),
+        ("claim_preview_b", "认领候选乙"),
+        ("claim_preview_other", "认领无关人员"),
+    ):
+        resp = await client.post(
+            "/api/v1/users", headers=auth,
+            json={"username": username, "password": "Tester@123", "realname": realname,
+                  "email": "", "phone": "", "is_active": True},
+        )
+        assert resp.status_code == 200, resp.text
+        created_user_ids[realname] = resp.json()["id"]
+
+    system_name = "认领预览系统PR"
+    plan_resp = await client.post(
+        "/api/v1/testing-plans", headers=auth,
+        json={"system_name": system_name, "test_type": "渗透测试"},
+    )
+    assert plan_resp.status_code == 200, plan_resp.text
+    plan_id = plan_resp.json()["id"]
+    resp = await client.post(f"/api/v1/testing-plans/{plan_id}/claim", headers=auth)
+    assert resp.status_code == 200, resp.text
+
+    doc = _build_report_docx(
+        system_name, "http://10.6.6.6/preview", "10.6.6.6",
+        sections=[("认领预览漏洞PR", "高危", "逻辑漏洞", False)],
+        testers=["管理员", "认领候选甲", "认领候选乙", "不存在的测试员"],
+    )
+    buf = BytesIO()
+    doc.save(buf)
+    buf.seek(0)
+    resp = await client.post(
+        "/api/v1/imports", headers=auth,
+        files={"file": (
+            "20260728认领预览系统PR渗透测试报告.docx", buf,
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        )},
+    )
+    assert resp.status_code == 200, resp.text
+    batch_id = resp.json()["id"]
+    detail = await _wait_batch(client, auth, batch_id)
+    rec_ids = [r["id"] for r in detail["records"]]
+
+    preview = await client.post(
+        "/api/v1/imports/tester-preview", headers=auth,
+        json={"batch_ids": [batch_id], "testing_plan_id": plan_id},
+    )
+    assert preview.status_code == 200, preview.text
+    group = preview.json()["groups"][0]
+    assert group["plan_id"] == plan_id
+    assert group["will_create_plan"] is False
+    assert [u["realname"] for u in group["existing_testers"]] == ["管理员"]
+    assert [u["realname"] for u in group["candidates"]] == ["认领候选甲", "认领候选乙"]
+    assert group["unmatched_names"] == ["不存在的测试员"]
+    assert group["candidates"][0]["batch_ids"] == [batch_id]
+
+    # 非本次候选账号即使存在也不允许追加
+    unrelated_id = created_user_ids["认领无关人员"]
+    resp = await client.post(
+        f"/api/v1/imports/{batch_id}/confirm", headers=auth,
+        json={
+            "record_ids": rec_ids,
+            "testing_plan_id": plan_id,
+            "tester_user_ids": [unrelated_id],
+        },
+    )
+    assert resp.status_code == 400
+    assert "不在本次导入候选范围内" in resp.json()["detail"]
+
+    selected_id = group["candidates"][0]["id"]
+    resp = await client.post(
+        f"/api/v1/imports/{batch_id}/confirm", headers=auth,
+        json={
+            "record_ids": rec_ids,
+            "testing_plan_id": plan_id,
+            "tester_user_ids": [selected_id],
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    plan = (await client.get(f"/api/v1/testing-plans/{plan_id}", headers=auth)).json()
+    assert [u["realname"] for u in plan["testers"]] == ["管理员", "认领候选甲"]
+
+
+async def test_import_tester_confirmation_without_selection_adds_none(
+    client: AsyncClient, auth: dict,
+):
+    """确认请求不传 tester_user_ids 时不自动新增任何工单认领者。"""
+    resp = await client.post(
+        "/api/v1/users", headers=auth,
+        json={"username": "claim_skip_a", "password": "Tester@123", "realname": "跳过候选甲",
+              "email": "", "phone": "", "is_active": True},
+    )
+    assert resp.status_code == 200, resp.text
+    system_name = "不新增认领系统NS"
+    doc = _build_report_docx(
+        system_name, "http://10.6.6.6/ns", "10.6.6.6",
+        sections=[("不新增认领漏洞NS", "中危", "信息泄露", False)],
+        testers=["跳过候选甲"],
+    )
+    buf = BytesIO()
+    doc.save(buf)
+    buf.seek(0)
+    resp = await client.post(
+        "/api/v1/imports", headers=auth,
+        files={"file": (
+            "20260728不新增认领系统NS渗透测试报告.docx", buf,
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        )},
+    )
+    assert resp.status_code == 200, resp.text
+    batch_id = resp.json()["id"]
+    detail = await _wait_batch(client, auth, batch_id)
+    rec_ids = [r["id"] for r in detail["records"]]
+    resp = await client.post(
+        f"/api/v1/imports/{batch_id}/confirm", headers=auth,
+        json={"record_ids": rec_ids},
+    )
+    assert resp.status_code == 200, resp.text
+    reports = (
+        await client.get("/api/v1/reports", headers=auth, params={"search": system_name})
+    ).json()["items"]
+    report = next(r for r in reports if r["project_name"] == system_name)
+    plan = (await client.get(
+        f"/api/v1/testing-plans/{report['testing_plan_id']}", headers=auth,
+    )).json()
+    assert plan["testers"] == []
+
+
+async def test_batch_confirm_tester_selections_are_per_batch(
+    client: AsyncClient, auth: dict,
+):
+    """批量确认按批次应用认领者选择，不同工单互不串用。"""
+    for username, realname in (
+        ("batch_claim_a", "批量候选甲"),
+        ("batch_claim_b", "批量候选乙"),
+    ):
+        resp = await client.post(
+            "/api/v1/users", headers=auth,
+            json={"username": username, "password": "Tester@123", "realname": realname,
+                  "email": "", "phone": "", "is_active": True},
+        )
+        assert resp.status_code == 200, resp.text
+
+    async def upload(system_name: str, tester_name: str, filename: str) -> int:
+        doc = _build_report_docx(
+            system_name, f"http://10.6.6.6/{filename}", "10.6.6.6",
+            sections=[(f"{system_name}漏洞", "中危", "信息泄露", False)],
+            testers=[tester_name],
+        )
+        buf = BytesIO()
+        doc.save(buf)
+        buf.seek(0)
+        resp = await client.post(
+            "/api/v1/imports", headers=auth,
+            files={"file": (
+                filename, buf,
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            )},
+        )
+        assert resp.status_code == 200, resp.text
+        return resp.json()["id"]
+
+    b1 = await upload("批量认领系统A", "批量候选甲", "20260728批量认领系统A渗透测试报告.docx")
+    b2 = await upload("批量认领系统B", "批量候选乙", "20260728批量认领系统B渗透测试报告.docx")
+    await _wait_batch(client, auth, b1)
+    await _wait_batch(client, auth, b2)
+
+    preview = await client.post(
+        "/api/v1/imports/tester-preview", headers=auth,
+        json={"batch_ids": [b1, b2]},
+    )
+    assert preview.status_code == 200, preview.text
+    groups = preview.json()["groups"]
+    assert len(groups) == 2
+    candidate_a = next(
+        c for g in groups for c in g["candidates"] if c["realname"] == "批量候选甲"
+    )
+    resp = await client.post(
+        "/api/v1/imports/batch-confirm", headers=auth,
+        json={
+            "batch_ids": [b1, b2],
+            "tester_selections": [
+                {"batch_id": b1, "user_ids": [candidate_a["id"]]},
+            ],
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["confirmed"] == 2
+    plans = (await client.get(
+        "/api/v1/testing-plans", headers=auth, params={"size": 100},
+    )).json()["items"]
+    plan_a = next(p for p in plans if p["system_name"] == "批量认领系统A")
+    plan_b = next(p for p in plans if p["system_name"] == "批量认领系统B")
+    assert [u["realname"] for u in plan_a["testers"]] == ["批量候选甲"]
+    assert plan_b["testers"] == []
 
 async def test_import_report_public_urls_and_doc_time(client: AsyncClient, auth: dict):
     """多条被测系统 URL 分别录入资产（公网→public_urls、内网→internal_urls）；

@@ -103,6 +103,7 @@ from .import_ import (
     BatchConfirmIn,
     BatchConfirmItemOut,
     BatchConfirmOut,
+    BatchTesterSelectionIn,
     ImportBatchOut,
     ImportConfirmIn,
     ImportDuplicateReportOut,
@@ -113,6 +114,10 @@ from .import_ import (
     ImportRecordOut,
     ImportRecordUpdateIn,
     ImportRetryOut,
+    ImportTesterCandidateOut,
+    ImportTesterPreviewGroupOut,
+    ImportTesterPreviewIn,
+    ImportTesterPreviewOut,
 )
 from .report import (
     BatchExportCheckIn,

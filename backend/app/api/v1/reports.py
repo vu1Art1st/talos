@@ -37,7 +37,14 @@ from app.schemas import (
     ReportSimilarityOut,
     ReportVulnStateOut,
 )
-from app.services import plan_service, report_binding, stats_cache, template_service, vul_service
+from app.services import (
+    plan_service,
+    report_binding,
+    report_personnel,
+    stats_cache,
+    template_service,
+    vul_service,
+)
 from app.services.audit_service import audit
 from app.services.notify_service import notify
 from app.services.report_export import missing_export_fields, resolve_test_period
@@ -252,7 +259,11 @@ async def create_report(
     user: User = Depends(require_perm("report:manage")),
     session: AsyncSession = Depends(get_session),
 ):
-    report = Report(**body.model_dump(exclude={"sections", "revision"}), creator_id=user.id)
+    report = Report(
+        **body.model_dump(exclude={"sections", "revision", "author"}),
+        creator_id=user.id,
+        auto_testers=True,
+    )
     for s in body.sections:
         report.sections.append(ReportSection(
             order=s.order, title=s.title,
@@ -264,6 +275,11 @@ async def create_report(
     # 未显式关联计划时，若章节漏洞归属唯一计划则自动回写，保证计划页关联报告数量准确
     if report.testing_plan_id is None:
         report.testing_plan_id = await _infer_plan_id(session, linked_ids)
+    plan = (
+        await session.get(TestingPlan, report.testing_plan_id)
+        if report.testing_plan_id is not None else None
+    )
+    report.author = report_personnel.build_auto_author(plan)
     await _auto_mark_fixing(session, linked_ids, user, report.title)
     # 漏洞流转（自动进入修复中）会刷新其最后编辑时间，故快照需在流转后采集
     report.vul_edit_snapshot = await snapshot_vul_edits(session, linked_ids)
@@ -306,9 +322,10 @@ async def create_report_from_vulns(
         sys_name = plan.system_name if plan is not None else ""
         title = f"{now().date().strftime('%Y%m%d')}{sys_name}渗透测试报告"
     report = Report(
-        title=title, author=user.realname or user.username,
+        title=title,
+        author=report_personnel.build_auto_author(plan),
         project_name=body.project_name.strip() or (plan.system_name if plan is not None else ""),
-        testing_plan_id=plan_id, creator_id=user.id,
+        testing_plan_id=plan_id, creator_id=user.id, auto_testers=True,
     )
     order = 0
     for vid in body.vul_ids:
@@ -609,7 +626,7 @@ async def save_report(
 
     old_plan_id = report.testing_plan_id  # 保存后可能换计划，需分别刷新新旧计划的人天
     old_linked = {s.vul_id for s in report.sections if s.vul_id}
-    for k, v in body.model_dump(exclude={"sections", "revision"}).items():
+    for k, v in body.model_dump(exclude={"sections", "revision", "author"}).items():
         setattr(report, k, v)
     report.sections.clear()
     await session.flush()

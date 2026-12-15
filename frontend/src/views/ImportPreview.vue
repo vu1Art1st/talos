@@ -17,7 +17,7 @@
         <div class="flex-1" />
         <!-- P1-5：重复漏洞候选检查（标题/URL/等级/工单/相似度并列，可合并或保留为独立记录） -->
         <el-button :loading="dupLoading" @click="openDuplicates">重复候选检查</el-button>
-        <el-button type="primary" :disabled="!selected.length" @click="confirm">
+        <el-button type="primary" :disabled="!selected.length" :loading="confirming" @click="confirm">
           确认入库（{{ selected.length }} 条）
         </el-button>
       </div>
@@ -132,6 +132,19 @@
 
     <ImportLevelMismatchDialog v-model="mismatchVisible" :items="mismatchItems" />
 
+    <el-dialog
+      v-model="testerDialogVisible"
+      title="确认工单认领者"
+      width="640px"
+      :close-on-click-modal="false"
+    >
+      <ImportTesterConfirmPanel ref="testerPanelRef" :groups="testerGroups" />
+      <template #footer>
+        <el-button :disabled="confirming" @click="testerDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="confirming" @click="confirmTesters">确认入库</el-button>
+      </template>
+    </el-dialog>
+
     <!-- P1-5 重复候选：标题 / URL / 等级 / 关联工单 / 相似度并列；可合并或保留为独立记录 -->
     <el-dialog v-model="dupVisible" title="重复漏洞候选" width="800px">
       <div class="text-xs text-gray-400 mb-2">
@@ -185,6 +198,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import client from '../api/client'
 import AffectedUrlEditor from '../components/AffectedUrlEditor.vue'
 import ImportLevelMismatchDialog from '../components/ImportLevelMismatchDialog.vue'
+import ImportTesterConfirmPanel from '../components/ImportTesterConfirmPanel.vue'
 import { usePlanAssetLink } from '../composables/usePlanAssetLink'
 import { useAuthStore } from '../stores/auth'
 import { dotStyle, importRecordMeta, levelDotStyle } from '../utils/colors'
@@ -193,7 +207,7 @@ import { safeHtml } from '../utils/html'
 import { joinAffectedUrl, parseAffectedUrl, validateAffectedUrls } from '../utils/urls'
 import type {
   Asset, ImportBatch, ImportDuplicateGroup, ImportDuplicateReport, ImportLevelMismatch,
-  ImportRecord, Items, Report, TestingPlan,
+  ImportRecord, ImportTesterPreviewGroup, ImportTesterSelection, Items, Report, TestingPlan,
 } from '../types'
 
 const auth = useAuthStore()
@@ -215,6 +229,10 @@ const mismatchVisible = ref(false)
 const mismatchNotified = ref(false)
 const duplicateAcknowledged = ref(false)
 const duplicateNotified = ref(false)
+const confirming = ref(false)
+const testerDialogVisible = ref(false)
+const testerGroups = ref<ImportTesterPreviewGroup[]>([])
+const testerPanelRef = ref<InstanceType<typeof ImportTesterConfirmPanel> | null>(null)
 
 const selected = computed(() =>
   records.value.filter((r) => r.status === 'parsed' && checked[r.id]).map((r) => r.id),
@@ -321,14 +339,55 @@ async function mergeRecord(target: ImportRecord | ImportDuplicateGroup, vulId: n
 }
 
 async function confirm() {
+  if (confirming.value) return
   if (!duplicateAcknowledged.value && !(await notifyDuplicateReport(true))) return
+  if (batch.value?.doc_kind === 'report') {
+    confirming.value = true
+    try {
+      const { data } = await client.post<{ groups: ImportTesterPreviewGroup[] }>(
+        '/imports/tester-preview',
+        { batch_ids: [Number(route.params.id)], testing_plan_id: planId.value },
+      )
+      if (data.groups.length) {
+        testerGroups.value = data.groups
+        testerDialogVisible.value = true
+        return
+      }
+    } finally {
+      confirming.value = false
+    }
+  }
+  confirming.value = true
+  try {
+    await doConfirm([])
+  } finally {
+    confirming.value = false
+  }
+}
+
+async function confirmTesters() {
+  if (confirming.value) return
+  const selections: ImportTesterSelection[] = testerPanelRef.value?.buildSelections() ?? []
+  const batchId = Number(route.params.id)
+  const testerIds = selections.find((item) => item.batch_id === batchId)?.user_ids ?? []
+  confirming.value = true
+  try {
+    await doConfirm(testerIds)
+  } finally {
+    confirming.value = false
+  }
+}
+
+async function doConfirm(testerUserIds: number[]) {
   const { data } = await client.post<{ msg: string }>(`/imports/${route.params.id}/confirm`, {
     record_ids: selected.value,
     asset_id: assetId.value,
     report_id: reportId.value,
     testing_plan_id: planId.value,
     allow_duplicate: duplicateAcknowledged.value,
+    tester_user_ids: testerUserIds,
   })
+  testerDialogVisible.value = false
   ElMessage.success(data.msg)
   await load()
 }

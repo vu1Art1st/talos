@@ -93,6 +93,18 @@ def test_retest_round_src_report_column_in_alembic():
     ), "Alembic 未新增 testing_plan_retest_rounds.src_report_id"
 
 
+def test_report_auto_testers_migration_is_additive_only():
+    """自动名单改动不迁移历史数据：只加列/约束，不执行回填 UPDATE。"""
+    source = (
+        _MIGRATIONS_DIR / "a0b1c2d3e4f5_report_auto_testers.py"
+    ).read_text(encoding="utf-8")
+    assert "claim_order" in source
+    assert "auto_testers" in source
+    assert "server_default=sa.false()" in source
+    assert "op.execute" not in source
+    assert "update(" not in source.lower()
+
+
 # ---------- SQLite 收口回归守卫（2026-09-21）----------
 # 以下两条锁定「单数据库栈」决策：应用代码不得再引入 SQLite 驱动，配置默认 DSN 不得回退。
 # 之所以要固化：该迁移的动因正是 SQLite 与 PG 的方言差异已造成 7 次线上/发布前缺陷。

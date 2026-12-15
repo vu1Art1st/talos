@@ -10,7 +10,7 @@ import pytest
 from httpx import AsyncClient
 
 from app.db import async_session_maker
-from app.models import ExportJob
+from app.models import ExportJob, Report
 from _helpers import _wait_job
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -500,7 +500,7 @@ async def test_report_export_missing_fields_and_affected_url_fallback(
     )
     assert blank_check.status_code == 200, blank_check.text
     assert blank_check.json()["missing_fields"] == [
-        "author", "test_period", "target_ip", "test_account",
+        "test_period", "target_ip", "test_account",
     ]
 
     asset = (await client.post(
@@ -537,7 +537,7 @@ async def test_report_export_missing_fields_and_affected_url_fallback(
     )
     assert batch_check.status_code == 200, batch_check.text
     assert [(item["report_id"], item["missing_fields"]) for item in batch_check.json()] == [
-        (blank["id"], ["author", "test_period", "target_ip", "test_account"]),
+        (blank["id"], ["test_period", "target_ip", "test_account"]),
         (report["id"], ["test_account"]),
     ]
 
@@ -661,3 +661,73 @@ async def test_report_section_excludes_retest(client: AsyncClient, auth: dict):
 
     detail = (await client.get(f"/api/v1/vulns/{vul_id}", headers=auth)).json()
     assert "复测发现仍可利用" in detail["retest_html"]
+
+
+async def test_new_report_auto_testers_snapshot_and_readonly_author(
+    client: AsyncClient, auth: dict,
+):
+    """系统创建的新报告自动写入三人名单，保存接口不得手工改写。"""
+    blank_resp = await client.post(
+        "/api/v1/reports",
+        headers=auth,
+        json={"title": "自动名单空白报告", "author": "手工作者", "sections": []},
+    )
+    assert blank_resp.status_code == 200, blank_resp.text
+    blank = blank_resp.json()
+    blank_names = blank["author"].split("、")
+    assert blank_names[0] == "邢博宇"
+    assert len(blank_names) == 3
+    assert len(set(blank_names)) == 3
+    assert "手工作者" not in blank_names
+
+    plan_resp = await client.post(
+        "/api/v1/testing-plans",
+        headers=auth,
+        json={"system_name": "自动名单工单"},
+    )
+    assert plan_resp.status_code == 200, plan_resp.text
+    plan_id = plan_resp.json()["id"]
+    claim_resp = await client.post(f"/api/v1/testing-plans/{plan_id}/claim", headers=auth)
+    assert claim_resp.status_code == 200, claim_resp.text
+
+    vul_resp = await client.post(
+        "/api/v1/vulns",
+        headers=auth,
+        json={"title": "自动名单漏洞", "level": 20, "testing_plan_id": plan_id},
+    )
+    assert vul_resp.status_code == 200, vul_resp.text
+    report_resp = await client.post(
+        "/api/v1/reports/from-vulns",
+        headers=auth,
+        json={
+            "title": "自动名单报告",
+            "vul_ids": [vul_resp.json()["id"]],
+            "testing_plan_id": plan_id,
+        },
+    )
+    assert report_resp.status_code == 200, report_resp.text
+    report = report_resp.json()
+    report_names = report["author"].split("、")
+    assert report_names[:2] == ["邢博宇", "管理员"]
+    assert len(report_names) == 3
+    assert len(set(report_names)) == 3
+
+    async with async_session_maker() as session:
+        blank_row = await session.get(Report, blank["id"])
+        report_row = await session.get(Report, report["id"])
+        assert blank_row is not None and blank_row.auto_testers is True
+        assert report_row is not None and report_row.auto_testers is True
+
+    detail = (await client.get(f"/api/v1/reports/{report['id']}", headers=auth)).json()
+    save_body = {
+        **{k: detail[k] for k in (
+            "title", "project_name", "customer", "test_start", "test_end",
+            "target_ip", "test_account", "revision", "sections",
+        )},
+        "author": "手工篡改",
+    }
+    save_resp = await client.put(
+        f"/api/v1/reports/{report['id']}", headers=auth, json=save_body,
+    )
+    assert save_resp.status_code == 200, save_resp.text
+    assert save_resp.json()["author"] == report["author"]

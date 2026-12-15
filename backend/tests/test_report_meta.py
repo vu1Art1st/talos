@@ -74,6 +74,7 @@ async def test_build_export_meta_flags_and_dates(client: AsyncClient, auth: dict
         meta_manual = await report_meta.build_export_meta(session, first, plan=plan)
         assert "report_time" not in meta_manual
         assert "generator" not in meta_manual
+        assert meta_manual["auto_testers"] is True
 
         # 导入自动导出口径：注入报告时间；空串 generator 属「有值」，同样注入
         stamp = datetime(2026, 3, 4, 14, 0)

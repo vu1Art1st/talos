@@ -90,26 +90,157 @@ async def claim_batch_for_confirm(session: AsyncSession, batch: ImportBatch) -> 
     return "invalid"
 
 
-async def sync_plan_testers(session: AsyncSession, plan: TestingPlan, testers: list[str]) -> None:
-    """把导入报告的参测人员（姓名）映射为系统账号并关联到工单测试人员。
+@dataclass
+class TesterPreviewCandidate:
+    user: User
+    batch_ids: list[int]
 
-    匹配优先级：真实姓名 realname → 用户名 username；未命中的姓名忽略（保留原文，
-    不影响报告作者拼接，仅无法关联工单认领）。已关联的账号按 id 去重保留。
-    """
-    names = [t.strip() for t in (testers or []) if (t or "").strip()]
+
+@dataclass
+class TesterPreviewGroup:
+    plan: TestingPlan | None
+    system_name: str
+    batch_ids: list[int]
+    existing_testers: list[User]
+    candidates: list[TesterPreviewCandidate]
+    unmatched_names: list[str]
+
+
+def _clean_tester_names(testers: list[str] | None) -> list[str]:
+    names: list[str] = []
+    for raw in testers or []:
+        name = str(raw).strip()
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+async def match_document_testers(
+    session: AsyncSession, testers: list[str] | None,
+) -> tuple[list[User], list[str]]:
+    """将文档参测人员姓名匹配为系统账号，返回 (匹配账号, 未匹配姓名)。"""
+    names = _clean_tester_names(testers)
     if not names:
-        return
+        return [], []
     users = (
         await session.execute(
             select(User).where(or_(User.realname.in_(names), User.username.in_(names)))
         )
     ).scalars().all()
     if not users:
-        return
-    existing_ids = {u.id for u in plan.testers}
-    new_users = [u for u in users if u.id not in existing_ids]
-    if new_users:
-        plan.testers.extend(new_users)
+        return [], names
+    by_realname: dict[str, list[User]] = {}
+    by_username: dict[str, list[User]] = {}
+    for user in users:
+        if user.realname:
+            by_realname.setdefault(user.realname, []).append(user)
+        if user.username:
+            by_username.setdefault(user.username, []).append(user)
+    matched: list[User] = []
+    unmatched: list[str] = []
+    seen: set[int] = set()
+    for name in names:
+        hits = [*by_realname.get(name, []), *by_username.get(name, [])]
+        if not hits:
+            unmatched.append(name)
+            continue
+        for user in hits:
+            if user.id not in seen:
+                seen.add(user.id)
+                matched.append(user)
+    return matched, unmatched
+
+
+async def _find_plan_by_system_name(
+    session: AsyncSession, system_name: str,
+) -> TestingPlan | None:
+    if not system_name:
+        return None
+    return (
+        await session.execute(
+            select(TestingPlan).where(TestingPlan.system_name == system_name)
+        )
+    ).scalars().first()
+
+
+async def preview_plan_testers(
+    session: AsyncSession,
+    batches: list[ImportBatch],
+    *,
+    explicit_plan: TestingPlan | None = None,
+) -> list[TesterPreviewGroup]:
+    """只读预览各目标工单的现有认领者与文档候选认领者，不创建工单或写入数据。"""
+    grouped: dict[tuple[str, int | str], dict] = {}
+    for batch in batches:
+        meta = batch.meta_json or {}
+        system_name = (meta.get("system_name") or "").strip()
+        plan = explicit_plan
+        if plan is None:
+            plan = await _find_plan_by_system_name(session, system_name)
+            if plan is None and not system_name:
+                continue
+        key = ("plan", plan.id) if plan is not None else ("new", system_name)
+        entry = grouped.get(key)
+        if entry is None:
+            existing = list(plan.testers) if plan is not None else []
+            entry = {
+                "plan": plan,
+                "system_name": plan.system_name if plan is not None else system_name,
+                "batch_ids": [],
+                "existing_testers": existing,
+                "candidates": {},
+                "unmatched_names": [],
+            }
+            grouped[key] = entry
+        entry["batch_ids"].append(batch.id)
+        matched, unmatched = await match_document_testers(session, meta.get("testers") or [])
+        existing_ids = {user.id for user in entry["existing_testers"]}
+        for user in matched:
+            if user.id in existing_ids:
+                continue
+            candidate = entry["candidates"].get(user.id)
+            if candidate is None:
+                candidate = TesterPreviewCandidate(user=user, batch_ids=[])
+                entry["candidates"][user.id] = candidate
+            if batch.id not in candidate.batch_ids:
+                candidate.batch_ids.append(batch.id)
+        for name in unmatched:
+            if name not in entry["unmatched_names"]:
+                entry["unmatched_names"].append(name)
+    return [
+        TesterPreviewGroup(
+            plan=entry["plan"],
+            system_name=entry["system_name"],
+            batch_ids=entry["batch_ids"],
+            existing_testers=entry["existing_testers"],
+            candidates=list(entry["candidates"].values()),
+            unmatched_names=entry["unmatched_names"],
+        )
+        for entry in grouped.values()
+    ]
+
+
+async def apply_selected_plan_testers(
+    session: AsyncSession,
+    plan: TestingPlan,
+    tester_names: list[str] | None,
+    selected_user_ids: list[int] | None,
+) -> list[User]:
+    """只追加用户在预览中勾选且属于本批文档候选的系统账号。"""
+    selected_ids: list[int] = []
+    for raw_id in selected_user_ids or []:
+        user_id = int(raw_id)
+        if user_id not in selected_ids:
+            selected_ids.append(user_id)
+    if not selected_ids:
+        return []
+    matched, _unmatched = await match_document_testers(session, tester_names)
+    by_id = {user.id: user for user in matched}
+    if any(user_id not in by_id for user_id in selected_ids):
+        raise HTTPException(400, "所选工单认领者不在本次导入候选范围内")
+    return await plan_service.add_plan_testers(
+        session, plan, [by_id[user_id] for user_id in selected_ids],
+    )
 
 
 async def resolve_report_plan(
@@ -131,11 +262,7 @@ async def resolve_report_plan(
     if plan is None:
         # 未显式指定计划：按系统名自动匹配，不存在则创建
         if system_name:
-            plan = (
-                await session.execute(
-                    select(TestingPlan).where(TestingPlan.system_name == system_name)
-                )
-            ).scalars().first()
+            plan = await _find_plan_by_system_name(session, system_name)
             if plan is None:
                 plan = TestingPlan(
                     system_name=system_name,
@@ -149,10 +276,8 @@ async def resolve_report_plan(
         return None, None
 
     await session.flush()  # 确保 plan.id 可用于复测轮次与报告关联
-    # 惰性关系（复测轮次/测试人员）新建计划需显式加载后才能在同步逻辑中访问，否则触发同步 lazy load 抛 MissingGreenlet
+    # 新建计划需显式加载关系，供后续复测编排与用户确认后的认领者追加读取
     await session.refresh(plan, attribute_names=["retest_rounds", "testers"])
-    # 参测人员（docx 时间与人员表）→ 系统账号映射，关联为工单测试人员
-    await sync_plan_testers(session, plan, batch_meta.get("testers") or [])
     report_date = batch_meta.get("report_date") or ""
     round_row = None
     if is_retest:
@@ -265,6 +390,7 @@ async def ensure_report_and_bind_round(
             test_account=(batch_meta.get("test_account") or "").strip(),
             testing_plan_id=plan.id,
             author=author,
+            auto_testers=False,
             test_start=test_start,
             test_end=test_end,
             actual_mandays=mandays_between(test_start, test_end),
@@ -588,6 +714,7 @@ async def confirm_batch_internal(
     report_id: int | None,
     testing_plan_id: int | None,
     allow_duplicate: bool = False,
+    tester_user_ids: list[int] | None = None,
 ) -> ConfirmResult:
     """单批次确认入库（单批 / 批量端点共用，逻辑与原 confirm_batch 完全一致）。
 
@@ -674,11 +801,19 @@ async def confirm_batch_internal(
         plan, round_row = await resolve_report_plan(
             session, batch, user, plan, is_retest,
         )
+        if plan is None and tester_user_ids:
+            raise HTTPException(400, "未解析到可关联工单，无法追加工单认领者")
+        if plan is not None:
+            await apply_selected_plan_testers(
+                session, plan, batch_meta.get("testers") or [], tester_user_ids,
+            )
         if plan is not None:
             asset = await resolve_report_asset(session, batch, plan, asset)
             report, report_auto_created = await ensure_report_and_bind_round(
                 session, batch, plan, user, report, round_row,
             )
+    elif tester_user_ids:
+        raise HTTPException(400, "仅报告格式批次支持追加工单认领者")
 
     kb_map = await load_knowledge_map(session, records)
     created = 0

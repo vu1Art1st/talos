@@ -30,7 +30,12 @@ from app.schemas import (
     ImportRecordOut,
     ImportRecordUpdateIn,
     ImportRetryOut,
+    ImportTesterCandidateOut,
+    ImportTesterPreviewGroupOut,
+    ImportTesterPreviewIn,
+    ImportTesterPreviewOut,
     Page,
+    UserBrief,
 )
 from app.services import import_governance, import_identity, import_service
 from app.services.audit_service import audit
@@ -151,7 +156,7 @@ async def _count_parsed_records(session: AsyncSession, batch_id: int) -> int:
 
 async def _confirm_one_batch(
     session: AsyncSession, request: Request, user: User, body: BatchConfirmIn,
-    bid: int, batch: ImportBatch,
+    bid: int, batch: ImportBatch, tester_user_ids: list[int],
 ) -> tuple[BatchConfirmItemOut, int | None]:
     """确认单个批次（失败只回滚该批次，不影响其余批次）。
 
@@ -165,7 +170,7 @@ async def _confirm_one_batch(
     try:
         result = await import_service.confirm_batch_internal(
             session, batch, user,
-            None, body.asset_id, None, body.testing_plan_id, False,
+            None, body.asset_id, None, body.testing_plan_id, False, tester_user_ids,
         )
         if not result.replayed:  # 幂等重放不写审计（未产生新的业务变更）
             await audit(session, request, "import_confirm", user, {
@@ -217,6 +222,12 @@ async def batch_confirm_batches(
         (bid, await session.get(ImportBatch, bid)) for bid in batch_ids
     ]
     batches.sort(key=lambda item: _batch_chrono_key(item[1]) if item[1] is not None else ("", 0, 0))
+    tester_selection_map: dict[int, list[int]] = {}
+    for selection in body.tester_selections:
+        selected = tester_selection_map.setdefault(selection.batch_id, [])
+        for user_id in selection.user_ids:
+            if user_id not in selected:
+                selected.append(user_id)
     for bid, batch in batches:
         if batch is None:
             failed += 1
@@ -224,7 +235,10 @@ async def batch_confirm_batches(
                 batch_id=bid, filename="", status="failed", detail="导入批次不存在",
             ))
             continue
-        item, report_id = await _confirm_one_batch(session, request, user, body, bid, batch)
+        item, report_id = await _confirm_one_batch(
+            session, request, user, body, bid, batch,
+            tester_selection_map.get(bid, []),
+        )
         details.append(item)
         if item.status == "confirmed":
             confirmed += 1
@@ -296,6 +310,54 @@ async def level_mismatches(
         }
         for rec, filename in rows
     ]
+
+
+@router.post("/tester-preview", response_model=ImportTesterPreviewOut)
+async def preview_import_testers(
+    body: ImportTesterPreviewIn,
+    _: User = Depends(require_perm("import:manage")),
+    session: AsyncSession = Depends(get_session),
+):
+    """只读预览导入报告将关联工单的现有认领者与可追加候选。"""
+    batch_ids = list(dict.fromkeys(body.batch_ids))
+    if not batch_ids:
+        raise HTTPException(400, "未选择任何导入批次")
+    explicit_plan = None
+    if body.testing_plan_id is not None:
+        explicit_plan = await session.get(TestingPlan, body.testing_plan_id)
+        if explicit_plan is None:
+            raise HTTPException(400, "指定的渗透测试工单不存在")
+        await session.refresh(explicit_plan, attribute_names=["testers"])
+    batches: list[ImportBatch] = []
+    for bid in batch_ids:
+        batch = await session.get(ImportBatch, bid)
+        if batch is not None and batch.doc_kind == "report" and batch.status == "parsed":
+            batches.append(batch)
+    batches.sort(key=_batch_chrono_key)
+    groups = await import_service.preview_plan_testers(
+        session, batches, explicit_plan=explicit_plan,
+    )
+    return ImportTesterPreviewOut(groups=[
+        ImportTesterPreviewGroupOut(
+            plan_id=group.plan.id if group.plan is not None else None,
+            ticket_id=group.plan.ticket_id if group.plan is not None else "",
+            system_name=group.system_name,
+            will_create_plan=group.plan is None,
+            batch_ids=group.batch_ids,
+            existing_testers=[UserBrief.model_validate(user) for user in group.existing_testers],
+            candidates=[
+                ImportTesterCandidateOut(
+                    id=candidate.user.id,
+                    username=candidate.user.username,
+                    realname=candidate.user.realname or "",
+                    batch_ids=candidate.batch_ids,
+                )
+                for candidate in group.candidates
+            ],
+            unmatched_names=group.unmatched_names,
+        )
+        for group in groups
+    ])
 
 
 @router.get("/{batch_id}/duplicate-report", response_model=ImportDuplicateReportOut)
@@ -494,7 +556,7 @@ async def confirm_batch(
     result = await import_service.confirm_batch_internal(
         session, batch, user,
         body.record_ids, body.asset_id, body.report_id, body.testing_plan_id,
-        body.allow_duplicate,
+        body.allow_duplicate, body.tester_user_ids,
     )
     if not result.replayed:
         await audit(session, request, "import_confirm", user, {

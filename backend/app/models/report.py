@@ -17,6 +17,8 @@ class Report(Base):
     project_name: Mapped[str] = mapped_column(String(255), default="")
     customer: Mapped[str] = mapped_column(String(255), default="")
     author: Mapped[str] = mapped_column(String(64), default="")
+    # 新系统报告由规则自动生成参测人员；历史与导入报告保持 false，继续沿用旧导出规则
+    auto_testers: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     test_start: Mapped[str] = mapped_column(String(32), default="")
     test_end: Mapped[str] = mapped_column(String(32), default="")
     target_ip: Mapped[str] = mapped_column(String(255), default="")  # 被测系统 IP，导出模板测试目标表使用

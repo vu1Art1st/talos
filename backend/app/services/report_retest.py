@@ -9,7 +9,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.timeutil import mandays_between, now
-from app.models import Report, ReportSection, User, Vul
+from app.models import Report, ReportSection, TestingPlan, User, Vul
+from app.services import report_personnel
 from app.services.report_html import strip_embedded_retest
 
 
@@ -62,16 +63,21 @@ async def create_retest_report(
     while await report_title_exists(session, candidate, src.testing_plan_id):
         suffix += 1
         candidate = f"{title}-{suffix}"
+    plan = (
+        await session.get(TestingPlan, src.testing_plan_id)
+        if src.testing_plan_id is not None else None
+    )
     report = Report(
         title=candidate,
         project_name=src.project_name,
         customer=src.customer,
-        author=user.realname or user.username,
+        author=report_personnel.build_auto_author(plan),
         target_ip=src.target_ip,
         test_start=today.isoformat(),
         test_end=today.isoformat(),
         testing_plan_id=src.testing_plan_id,
         creator_id=user.id,
+        auto_testers=True,
         retest_vul_snapshot=vul_snapshot,
     )
     for s in src.sections:

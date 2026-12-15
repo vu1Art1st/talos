@@ -134,6 +134,7 @@ async def build_export_meta(
         "target_ip": report.target_ip,
         "test_account": report.test_account,
         "is_retest": is_retest_report_title(report.title),
+        "auto_testers": bool(report.auto_testers),
     }
     if report_time is not None:
         meta["report_time"] = report_time

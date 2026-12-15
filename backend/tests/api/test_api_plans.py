@@ -1372,3 +1372,104 @@ async def test_plan_complete_no_vuln_requires_no_vulns(client: AsyncClient, auth
     assert resp.status_code == 200, resp.text
     plan = (await client.get(f"/api/v1/testing-plans/{plan_id}", headers=auth)).json()
     assert plan["status"] == 20
+
+
+async def test_claim_order_records_new_claims_and_reclaim_appends(
+    client: AsyncClient, auth: dict,
+):
+    """新认领按先后返回；退领后重新认领排到末尾。"""
+    resp = await client.post(
+        "/api/v1/testing-plans",
+        headers=auth,
+        json={"system_name": "认领顺序系统"},
+    )
+    assert resp.status_code == 200, resp.text
+    plan_id = resp.json()["id"]
+    auth_a = await _user_with_perms(client, auth, "claim_order_a", ["special:manage"])
+    auth_b = await _user_with_perms(client, auth, "claim_order_b", ["special:manage"])
+    try:
+        await client.post(f"/api/v1/testing-plans/{plan_id}/claim", headers=auth)
+        await client.post(f"/api/v1/testing-plans/{plan_id}/claim", headers=auth_a)
+        resp = await client.post(f"/api/v1/testing-plans/{plan_id}/claim", headers=auth_b)
+        assert resp.status_code == 200, resp.text
+        assert [u["username"] for u in resp.json()["testers"]] == [
+            "admin", "claim_order_a", "claim_order_b",
+        ]
+
+        # 幂等重复认领不改变顺序
+        resp = await client.post(f"/api/v1/testing-plans/{plan_id}/claim", headers=auth_b)
+        assert [u["username"] for u in resp.json()["testers"]] == [
+            "admin", "claim_order_a", "claim_order_b",
+        ]
+
+        resp = await client.post(f"/api/v1/testing-plans/{plan_id}/quit", headers=auth_a)
+        assert [u["username"] for u in resp.json()["testers"]] == [
+            "admin", "claim_order_b",
+        ]
+        resp = await client.post(f"/api/v1/testing-plans/{plan_id}/claim", headers=auth_a)
+        assert [u["username"] for u in resp.json()["testers"]] == [
+            "admin", "claim_order_b", "claim_order_a",
+        ]
+    finally:
+        await client.delete(f"/api/v1/testing-plans/{plan_id}", headers=auth)
+
+
+async def test_claim_order_historical_null_rows_stay_null(
+    client: AsyncClient, auth: dict,
+):
+    """历史认领记录保持 NULL，不因新认领被回填；读取时稳定排在前面。"""
+    from sqlalchemy import insert, select
+
+    from app.db import async_session_maker
+    from app.models import testing_plan_testers
+
+    resp = await client.post(
+        "/api/v1/testing-plans",
+        headers=auth,
+        json={"system_name": "历史认领顺序系统"},
+    )
+    assert resp.status_code == 200, resp.text
+    plan_id = resp.json()["id"]
+    auth_a = await _user_with_perms(client, auth, "claim_hist_a", ["special:manage"])
+    auth_b = await _user_with_perms(client, auth, "claim_hist_b", ["special:manage"])
+    try:
+        me_admin = (await client.get("/api/v1/auth/me", headers=auth)).json()
+        me_a = (await client.get("/api/v1/auth/me", headers=auth_a)).json()
+        me_b = (await client.get("/api/v1/auth/me", headers=auth_b)).json()
+        async with async_session_maker() as session:
+            await session.execute(
+                insert(testing_plan_testers),
+                [
+                    {"testing_plan_id": plan_id, "user_id": me_admin["id"], "claim_order": None},
+                    {"testing_plan_id": plan_id, "user_id": me_a["id"], "claim_order": None},
+                ],
+            )
+            await session.commit()
+
+        resp = await client.post(f"/api/v1/testing-plans/{plan_id}/claim", headers=auth_b)
+        assert resp.status_code == 200, resp.text
+        null_order = [
+            username for _uid, username in sorted([
+                (me_admin["id"], "admin"),
+                (me_a["id"], "claim_hist_a"),
+            ])
+        ]
+        assert [u["username"] for u in resp.json()["testers"]] == [
+            *null_order, "claim_hist_b",
+        ]
+
+        async with async_session_maker() as session:
+            rows = (
+                await session.execute(
+                    select(
+                        testing_plan_testers.c.user_id,
+                        testing_plan_testers.c.claim_order,
+                    ).where(testing_plan_testers.c.testing_plan_id == plan_id)
+                )
+            ).all()
+        orders = dict(rows)
+        assert orders[me_admin["id"]] is None
+        assert orders[me_a["id"]] is None
+        assert orders[me_b["id"]] == 1
+    finally:
+        await client.delete(f"/api/v1/testing-plans/{plan_id}", headers=auth)

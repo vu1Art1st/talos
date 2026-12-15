@@ -616,6 +616,30 @@ export interface ImportDuplicateReport {
   message?: string
 }
 
+/** 导入报告可追加的工单认领者候选 */
+export interface ImportTesterCandidate extends UserBrief {
+  /** 该候选在哪些导入批次的文档参测人员中出现 */
+  batch_ids: number[]
+}
+
+/** 导入报告认领者确认分组：每个目标工单（或待新建工单）一组 */
+export interface ImportTesterPreviewGroup {
+  plan_id: number | null
+  ticket_id: string
+  system_name: string
+  will_create_plan: boolean
+  batch_ids: number[]
+  existing_testers: UserBrief[]
+  candidates: ImportTesterCandidate[]
+  unmatched_names: string[]
+}
+
+/** 批量确认时按批次提交的认领者选择 */
+export interface ImportTesterSelection {
+  batch_id: number
+  user_ids: number[]
+}
+
 /** 导入记录的解析结果行（预览 / 修正 / 批量确认用） */
 export interface ImportRecord {
   id: number

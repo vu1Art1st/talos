@@ -706,12 +706,14 @@ def _fill_schedule_table(doc: Document, meta: dict) -> None:
     table = doc.tables[5]
     _set_cell_text(table.rows[1].cells[1], meta.get("test_start", ""))
     _set_cell_text(table.rows[1].cells[3], meta.get("test_end", ""))
-    # 参测人员：第一行取发起导出账号姓名（meta.generator，即当前登录账号），
-    # 其余取报告作者（按 、,， 切分去空白）；generator 与作者重复时不重复；
-    # 总人数超过模板行数（3 行）时自动克隆新增行；generator 缺失时仅列作者
-    lead_name = (meta.get("generator") or "").strip()
     authors = [n.strip() for n in re.split(r"[、,，]", meta.get("author") or "") if n.strip()]
-    names = [lead_name] + [a for a in authors if a != lead_name] if lead_name else authors
+    if meta.get("auto_testers"):
+        # 新报告：author 是创建时固定的完整名单，严格按存储顺序输出
+        names = authors
+    else:
+        # 历史与导入报告：保持原有「导出账号置顶 + 报告作者」规则不变
+        lead_name = (meta.get("generator") or "").strip()
+        names = [lead_name] + [a for a in authors if a != lead_name] if lead_name else authors
     if not names:
         return
     sample = table.rows[5]

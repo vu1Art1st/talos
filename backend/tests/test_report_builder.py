@@ -562,6 +562,19 @@ def test_schedule_table_expand_rows_beyond_3(tmp_path):
     assert names2 == ["张三", "李四"]
 
 
+def test_schedule_table_auto_testers_keep_stored_order(tmp_path):
+    """新报告名单在创建时固定，导出不得再把导出发起账号插到首行。"""
+    doc = _build(tmp_path, meta={
+        "project_name": "X",
+        "author": "邢博宇、刘子帅、许宁安",
+        "generator": "薛田泽",
+        "auto_testers": True,
+    })
+    table = doc.tables[5]
+    names = [r.cells[0].text.strip() for r in table.rows[4:] if r.cells[0].text.strip()]
+    assert names == ["邢博宇", "刘子帅", "许宁安"]
+
+
 # ---------- 无漏洞报告：风险问题汇总以 \ 填充 ----------
 def test_no_vuln_summary_backslash_fill(tmp_path):
     doc = _build(tmp_path, meta={"project_name": "X"})

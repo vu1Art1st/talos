@@ -48,7 +48,10 @@ testing_plan_testers = Table(
     Base.metadata,
     Column("testing_plan_id", ForeignKey("testing_plans.id", ondelete="CASCADE"), primary_key=True),
     Column("user_id", ForeignKey("users.id"), primary_key=True),
+    # 仅记录本次改动后的新认领顺序；历史关联保持 NULL，读取时按 user_id 兜底排序
+    Column("claim_order", Integer, nullable=True),
     UniqueConstraint("testing_plan_id", "user_id", name="uq_testing_plan_tester"),
+    UniqueConstraint("testing_plan_id", "claim_order", name="uq_testing_plan_tester_order"),
 )
 
 
@@ -135,7 +138,14 @@ class TestingPlan(Base):
     create_time: Mapped[datetime] = mapped_column(DateTime, default=now)
     update_time: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
 
-    testers: Mapped[list[User]] = relationship(secondary=testing_plan_testers, lazy="selectin")
+    testers: Mapped[list[User]] = relationship(
+        secondary=testing_plan_testers,
+        lazy="selectin",
+        order_by=(
+            testing_plan_testers.c.claim_order.asc().nulls_first(),
+            testing_plan_testers.c.user_id.asc(),
+        ),
+    )
     vuls: Mapped[list[Vul]] = relationship(
         primaryjoin="Vul.testing_plan_id == TestingPlan.id",
         foreign_keys="Vul.testing_plan_id",

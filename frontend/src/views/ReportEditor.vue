@@ -36,10 +36,7 @@
               <el-input v-model="report.customer" placeholder="默认留空，如为非集成系统在此输入被测单位名称" @input="markDirty" />
             </el-form-item>
             <el-form-item label="报告作者">
-              <el-select v-model="authorNames" multiple filterable allow-create default-first-option
-                         placeholder="选择系统内人员，可多选" class="w-full" @change="onAuthorChange">
-                <el-option v-for="u in userOptions" :key="u.id" :label="u.name" :value="u.name" />
-              </el-select>
+              <el-input :model-value="report.author" readonly />
             </el-form-item>
             <el-form-item label="测试周期">
               <el-date-picker v-model="testRange" type="daterange" value-format="YYYY-MM-DD"
@@ -320,9 +317,6 @@ const jobs = ref<ExportJob[]>([])
 const previewRef = ref<InstanceType<typeof FilePreviewDialog>>()
 // 报告编辑页「录入漏洞」：与测试流程录入漏洞完全一致（VulnFormPanel），预关联本报告测试计划
 const vulnFormVisible = ref(false)
-// 系统内启用用户选项与已选作者（author 字段以、拼接存储）
-const userOptions = ref<{ id: number; name: string }[]>([])
-const authorNames = ref<string[]>([])
 // 关联漏洞状态与复测详情，key 为 vul_id
 const vulnStates = ref<Record<number, VulnState>>({})
 
@@ -499,23 +493,10 @@ function onDragEnd() {
   window.setTimeout(() => { suppressClick = false }, 0)
 }
 
-function syncAuthorNames() {
-  authorNames.value = report.value?.author
-    ? report.value.author.split(/[、,，]+/).filter(Boolean)
-    : []
-}
-
-function onAuthorChange() {
-  if (!report.value) return
-  report.value.author = authorNames.value.join('、')
-  markDirty()
-}
-
 async function load() {
   const { data } = await client.get<ReportDetail>(`/reports/${route.params.id}`)
   data.sections.sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
   report.value = data
-  syncAuthorNames()
   // 服务端内容已同步到本地：状态机回到「已保存」（含冲突后选择「加载最新」的路径）
   markSaved()
   await Promise.all([loadJobs(), loadVulnStates()])
@@ -544,7 +525,6 @@ async function doSave() {
   )
   data.sections.sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
   report.value = data
-  syncAuthorNames()
   // 保存可能触发新关联漏洞自动进入修复中，同步刷新状态
   await loadVulnStates()
 }
@@ -601,7 +581,6 @@ function download(job: ExportJob) {
 onMounted(async () => {
   await load()
   meta.value = await auth.fetchMeta()
-  client.get('/users/options').then(({ data }) => { userOptions.value = data })
   jobTimer = window.setInterval(() => {
     if (jobs.value.some((j) => j.status === 'pending' || j.status === 'running')) loadJobs()
   }, 2000)
