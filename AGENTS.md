@@ -185,7 +185,7 @@ docs/              # DESIGN_SYSTEM / DEPLOY / RELEASE / ROADMAP
 **验收口径（改动涉及运行时必做）**：
 
 - **后端**：`ruff` + `vulture` 全绿 + **全量 pytest**（基线 **427 passed / 1 skipped**，测试库为 PostgreSQL；统一入口 `scripts/test.ps1` / `scripts/test.sh`，提速加 `-Workers 4` / `--workers 4`）+ **前后端契约检查**（`python -m scripts.check_api_contract`，不连库；「前端声明但 API 不返回」即失败）。
-- **前端**：`pnpm typecheck`（**0 错误**）+ `pnpm test`（基线 **51 files / 291 passed**）+ `pnpm run build`。
+- **前端**：`pnpm typecheck`（**0 错误**）+ `pnpm test`（基线 **56 files / 317 passed**）+ `pnpm run build`。
 - **端到端（E2E）**（涉及前端交互或前后端联调时）：`pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\e2e.ps1`（或 `bash scripts/e2e.sh`）—— 自动起**独立 E2E 栈**（`vulnplatform_e2e` 库 + api 27016 + 前端 27017 + 独立 storage），跑 3 条黄金链路（登录 / 新建漏洞含影响URL 批量粘贴 / 报告编辑器渲染），每条都断言**控制台 0 error**。只有 3 条是**刻意**的：广度仍由分级浏览器冒烟负责，E2E 的维护成本与抖动风险不允许铺页面（取舍见 `playwright.config.ts`）。
 - **运行时改动必须在 WSL-Kali 重建镜像**后验证：`docker compose build api worker frontend && docker compose up -d` —— 容器源码为**镜像内置**，不重建则改动不生效（导入解析与报告导出跑在 worker，务必与 api 一并重建）。
 - **接口探针**：`cd backend && .venv/Scripts/python -m scripts.probe_api --base-url <地址>`（**已固化为脚本，不再手写临时脚本**；22 个关键接口清单见脚本 `ENDPOINTS`，**全部 200 视为通过**，任一失败退出码 1 并打印明细）。地址：本地开发 `http://127.0.0.1:27015`、容器经前端反代 `http://127.0.0.1:27012`、容器内直连 `http://127.0.0.1:8000`。登录必须用 **form 表单**而非 JSON（`POST /api/v1/auth/login`）；本地 dev 库账号 `admin/admin123`，容器账号以实际种子库为准（本机容器实测 `admin1/admin123`），用 `--username/--password` 覆盖。
@@ -193,6 +193,20 @@ docs/              # DESIGN_SYSTEM / DEPLOY / RELEASE / ROADMAP
   - **发布前（广度）**：12 组页面 —— `/dashboard`、`/testing-plans`（含流程抽屉 6 步）、`/nonpen-plans`、`/vulns`、`/reports`、`/knowledge`、`/assets` + `/assets/groups`、`/users`、`/roles`、`/tokens`、`/notify-channels`、`/audit`（建议同时覆盖专项三域的 `/remote-testings`、`/spring-actions`）。判据：控制台 0 错误/警告 + 表格/抽屉有真实数据渲染 + 该页 XHR 全 200；
   - **日常改动（深度）**：只跑**受影响页面**（改报告编辑器 → `/reports` + `/reports/:id`；改工单 → `/testing-plans` + `/nonpen-plans`；改导入 → `/reports/imports`），其余留待发布前；
   - **纯逻辑 / 类型改动**（无 UI 行为变化）：可省略浏览器冒烟，以三门禁 + `vitest` 为准。
+
+## 排查与调试规范（强制）
+
+定位：把「一次排查走偏」的教训固化为可执行口径，避免在依赖源码里空转。核心是**先定性、再深挖**。
+
+- **先定性再深挖（2026-12-20，新增工单表单校验排查）**：测试或运行时行为不符预期时，先判定属于哪一类——**产品缺陷 / 测试环境语义差异 / 本次改动引入**——再决定投入方向。判别实验优先于源码阅读，两条最省事：
+  - **对照既有行为**：拿未改动的同类既有逻辑做对照。例：既有的 `system_name` 必填规则在 jsdom 下同样拦不住 → 属环境差异且早于本次改动，与业务代码无关。
+  - **真实运行时确认**：单测环境（jsdom/vitest）观测不到的行为，直接在 dev server + 浏览器（或 e2e）里跑一次。能定论的问题不靠推断，更不靠通读依赖源码。
+  - 定性结论出来前，**不得为迎合单测环境修改业务代码**。
+- **依赖源码阅读设预算**：连续读两层依赖源码仍无定论就停手，改用最小复现脚本分别验证「库本身」与「库在框架里的集成」。每读一层都能长出新假设，读源码本身不产生结论。
+- **调试产物不落进测试扫描路径**：临时脚本放系统临时目录或用 `node -e`；确需落盘时，命名不得命中 `vitest` 的 `include`（`src/**/__tests__/*.spec.ts`），且**与实验同一步删除**。禁止用 shell 重定向（`Out-File` / `>`）往仓库写文件，手工编辑一律走 `apply_patch`。
+- **保持全量门禁信号**：排查期间不要长时间只跑单文件 spec；树里还有临时文件时必须跑一次全量，避免无法解析的 import 之类的问题被掩盖。
+- **测试断言要匹配运行环境语义**：运行环境观测不到的行为（jsdom 下的表单校验拦截），单测只断言可稳定观测的契约（规则挂在哪些字段、validator 给出什么提示），真实运行时行为交给浏览器 / e2e，并在用例注释写明原因与验证位置。断言失败先问「这个断言依赖的环境语义成立吗」，再问「被测代码有问题吗」。
+- **修实现还是修断言**：失败若暴露真实设计缺陷就改实现（例：不堆叠面积图叠加了按总量统计的均值线与常态带）；若只是断言写错或环境语义不同就改断言。
 
 ## 文档治理
 

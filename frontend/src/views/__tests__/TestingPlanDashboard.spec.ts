@@ -238,6 +238,58 @@ describe('TestingPlanDashboard 工单看板', () => {
     wrapper.unmount()
   })
 
+  it('新增的面积视图不堆叠：各系列独立从 0 起算，y 轴上界取单系列最大值', async () => {
+    routeQuery.display = 'area-unstacked'
+    const wrapper = mountDashboard()
+    await flushPromises()
+
+    const option = chartOptions.at(-1)
+    const series = visibleChartSeries(option) as Array<{
+      type?: string
+      stack?: string
+      areaStyle?: unknown
+      markArea?: unknown
+      markLine?: unknown
+    }>
+    expect(series).toHaveLength(3)
+    for (const item of series) {
+      expect(item.type).toBe('line')
+      expect(item.stack).toBeUndefined()
+      expect(item.areaStyle).toBeTruthy()
+      // 均值线与常态带按总量统计，独立面积口径下不再叠加，避免与单系列量级混淆
+      expect(item.markArea).toBeUndefined()
+      expect(item.markLine).toBeUndefined()
+    }
+    // 堆叠口径下最大值是 5（3+1+1），独立口径下最大值是 3
+    const yAxis = option?.yAxis as { max?: number } | undefined
+    expect(yAxis?.max).toBeLessThan(5)
+    expect(wrapper.text()).toContain('各类型独立从 0 开始')
+    wrapper.unmount()
+  })
+
+  it('面积视图按钮切换后同步地址栏并重绘图表', async () => {
+    const wrapper = mountDashboard()
+    await flushPromises()
+
+    await wrapper.find('[data-test="display-area-unstacked"]').trigger('click')
+    await flushPromises()
+    expect(replaceMock).toHaveBeenLastCalledWith({
+      query: expect.objectContaining({ display: 'area-unstacked' }),
+    })
+    const series = visibleChartSeries(chartOptions.at(-1)) as Array<{ stack?: string; markLine?: unknown }>
+    expect(series.every((item) => item.stack === undefined)).toBe(true)
+    expect(series.every((item) => item.markLine === undefined)).toBe(true)
+
+    // 堆叠面积仍保留 stack，供老书签与既有口径使用
+    await wrapper.find('[data-test="display-area"]').trigger('click')
+    await flushPromises()
+    const stacked = visibleChartSeries(chartOptions.at(-1)) as Array<{ stack?: string; markLine?: unknown }>
+    expect(stacked.every((item) => item.stack === 'total')).toBe(true)
+    // 堆叠口径下总量均值线仍然保留
+    expect(stacked.some((item) => item.markLine !== undefined)).toBe(true)
+    wrapper.unmount()
+  })
+
   it('空态展示重置筛选并清空当前条件', async () => {
     routeQuery.department = '数智化部'
     getMock.mockImplementation(async (url: string) => {

@@ -132,28 +132,19 @@
               <el-option label="实际数量" value="actual" />
               <el-option label="分布平滑" value="smooth" />
             </el-select>
-            <div class="segmented icon-seg" role="group" aria-label="图表形式">
+            <div class="segmented" role="group" aria-label="图表形式">
               <button
+                v-for="item in DISPLAY_OPTIONS"
+                :key="item.value"
                 type="button"
-                data-test="display-bar"
-                title="堆叠柱状图"
-                aria-label="堆叠柱状图"
-                :class="{ active: display === 'bar' }"
-                :aria-pressed="display === 'bar'"
-                @click="setDisplay('bar')"
+                :data-test="`display-${item.value}`"
+                :title="item.title"
+                :aria-label="item.title"
+                :class="{ active: display === item.value }"
+                :aria-pressed="display === item.value"
+                @click="setDisplay(item.value)"
               >
-                <el-icon :size="14"><Histogram /></el-icon>
-              </button>
-              <button
-                type="button"
-                data-test="display-area"
-                title="堆叠面积图"
-                aria-label="堆叠面积图"
-                :class="{ active: display === 'area' }"
-                :aria-pressed="display === 'area'"
-                @click="setDisplay('area')"
-              >
-                <el-icon :size="14"><TrendCharts /></el-icon>
+                {{ item.label }}
               </button>
             </div>
           </div>
@@ -344,7 +335,17 @@ const GRANULARITIES: readonly PlanDashboardGranularity[] = ['month', 'week', 'da
 const DIMENSIONS: readonly PlanDashboardDimension[] = ['test_type', 'department']
 const KINDS: readonly PlanDashboardKind[] = ['all', 'only', 'linked']
 const CALCS: readonly PlanDashboardCalc[] = ['actual', 'smooth']
-const DISPLAYS: readonly PlanDashboardDisplay[] = ['bar', 'area']
+const DISPLAYS: readonly PlanDashboardDisplay[] = ['bar', 'area', 'area-unstacked']
+// 图表形式：面积图两种口径共用一个入口，区别在系列是否堆叠
+const DISPLAY_OPTIONS: ReadonlyArray<{
+  value: PlanDashboardDisplay
+  label: string
+  title: string
+}> = [
+  { value: 'bar', label: '柱状', title: '堆叠柱状图' },
+  { value: 'area', label: '堆叠面积', title: '堆叠面积图' },
+  { value: 'area-unstacked', label: '面积', title: '面积图（各系列独立从 0 开始，不堆叠）' },
+]
 
 const route = useRoute()
 const router = useRouter()
@@ -469,11 +470,13 @@ const insightSegments = computed<InsightSegment[]>(() => buildInsightSegments(
   insightData.value, calc.value,
 ))
 const chartNote = computed(() => {
-  let note = '按原始工单数统计'
-  if (calc.value === 'smooth') note = '分布平滑：每单按 σ=7 天正态分布摊开，总量守恒'
-  else if (granularity.value === 'day') note = '按日原始计数'
-  if (data.value?.buckets.some((bucket) => bucket.partial)) note += '；* 为不完整期'
-  return note
+  const parts: string[] = []
+  if (calc.value === 'smooth') parts.push('分布平滑：每单按 σ=7 天正态分布摊开，总量守恒')
+  else if (granularity.value === 'day') parts.push('按日原始计数')
+  else parts.push('按原始工单数统计')
+  if (display.value === 'area-unstacked') parts.push('面积图：各类型独立从 0 开始（不堆叠）')
+  if (data.value?.buckets.some((bucket) => bucket.partial)) parts.push('* 为不完整期')
+  return parts.join('；')
 })
 const metaText = computed(() => {
   const current = data.value
@@ -828,13 +831,19 @@ function renderChart() {
   const jade = palette[0]
   const buckets = current.buckets
   const labels = buckets.map((bucket) => bucket.label + (bucket.partial ? '*' : ''))
+  const stacked = display.value !== 'area-unstacked'
+  // 均值线与常态带按「各系列之和」统计，独立面积口径的 y 轴是单系列量级，叠加上去会误导
   const bandVisible = !(granularity.value === 'day' && calc.value === 'actual')
   const hasBaseline = bandVisible
+    && stacked
     && current.mean !== null
     && current.baseline_low !== null
     && current.baseline_high !== null
+  // 堆叠口径下 y 轴上界看「各系列之和」，独立面积口径下看「单系列最大值」
   const maxBucket = Math.max(0, ...buckets.map((bucket) => (
-    visible.reduce((sum, item) => sum + (bucket.counts[item.name] ?? 0), 0)
+    stacked
+      ? visible.reduce((sum, item) => sum + (bucket.counts[item.name] ?? 0), 0)
+      : Math.max(0, ...visible.map((item) => bucket.counts[item.name] ?? 0))
   )))
   const rawAxisMax = Math.max(
     1,
@@ -862,12 +871,15 @@ function renderChart() {
       : {
           name: item.name,
           type: 'line',
-          stack: 'total',
+          ...(stacked ? { stack: 'total' } : {}),
           smooth: 0.25,
           symbol: 'none',
           lineStyle: { width: 1.6, color },
           itemStyle: { color },
-          areaStyle: { color: areaGradient(color) },
+          // 独立面积口径下填充更实一些，堆叠口径保持纵向渐变以区分层次
+          areaStyle: stacked
+            ? { color: areaGradient(color) }
+            : { color, opacity: 0.18 },
           data: values,
         }
     if (visibleIndex === 0 && hasBaseline && current.baseline_low !== null && current.baseline_high !== null) {
@@ -1084,12 +1096,6 @@ onBeforeUnmount(() => {
   color: var(--tl-primary-text);
   font-weight: 600;
   box-shadow: var(--tl-shadow-card);
-}
-.icon-seg button {
-  display: grid;
-  place-items: center;
-  width: 32px;
-  padding: 0;
 }
 .control-select {
   width: 140px;

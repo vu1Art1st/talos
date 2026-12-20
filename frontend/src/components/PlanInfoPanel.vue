@@ -113,10 +113,10 @@
     <div v-else>
       <el-form ref="formRef" :model="form" :rules="planRules" label-width="90px">
         <div class="grid grid-cols-1 md:grid-cols-2 gap-x-4">
-          <el-form-item label="计划名称">
+          <el-form-item label="计划名称" prop="plan_name">
             <el-input v-model="form.plan_name" placeholder="与测试系统区分的渗透测试工单名称" />
           </el-form-item>
-          <el-form-item label="关联资产">
+          <el-form-item label="关联资产" prop="asset_ids">
             <div class="w-full flex gap-2">
               <el-select v-model="form.asset_ids" multiple filterable remote clearable
                          :remote-method="searchAssets" :loading="assetLoading"
@@ -140,7 +140,7 @@
                    class="text-xs text-gray-400 mt-1">当前自动生成：{{ form.ticket_id }}，留空保存即保持该值</div>
             </div>
           </el-form-item>
-          <el-form-item label="测试类型">
+          <el-form-item label="测试类型" prop="test_type">
             <el-select v-model="form.test_type" filterable clearable placeholder="请选择测试类型" class="w-full">
               <el-option v-for="t in testTypeOptions" :key="t" :label="t" :value="t" />
               <template #footer>
@@ -150,7 +150,7 @@
               </template>
             </el-select>
           </el-form-item>
-          <el-form-item label="所属部门">
+          <el-form-item label="所属部门" prop="department">
             <el-select v-model="form.department" filterable clearable placeholder="请选择部门" class="w-full">
               <el-option v-for="d in departmentOptions" :key="d" :label="d" :value="d" />
               <template #footer>
@@ -172,7 +172,7 @@
               </el-button>
             </div>
           </el-form-item>
-          <el-form-item label="工单提起">
+          <el-form-item label="工单提起" prop="ticket_time">
             <el-date-picker v-model="form.ticket_time" type="date" value-format="YYYY-MM-DD" class="!w-full" />
           </el-form-item>
           <el-form-item label="需求接收" prop="receive_time">
@@ -199,7 +199,7 @@
           <el-form-item label="低危数">
             <el-input-number v-model="form.stat_low" :min="0" class="!w-full" :disabled="statsAuto" />
           </el-form-item>
-          <el-form-item label="预估人天">
+          <el-form-item label="预估人天" prop="est_mandays">
             <el-input-number v-model="form.est_mandays" :min="0" :precision="1" :step="0.5" class="!w-full" />
           </el-form-item>
           <el-form-item label="实际人天">
@@ -226,24 +226,28 @@
           <template v-if="forceStatusUnlocked">状态已解锁，保存后将记录人工强制修改审计</template>
           <template v-else>测试状态由业务流程自动流转；如需纠错请点击「强制修改」</template>
         </div>
-        <!-- 创建漏扫基线工单：勾选后展开测试项；保存时自动同步新增漏扫基线工单 -->
-        <el-form-item v-if="mode === 'create'" label=" " prop="nonpen_test_items" class="!mb-4">
+        <!-- 漏扫基线：必选其一，「创建」与「无漏扫基线」互斥，避免默认漏填 -->
+        <el-form-item v-if="mode === 'create'" label="漏扫基线" prop="create_nonpen" class="!mb-4">
           <div class="w-full">
-            <div class="tp-create-head" :class="{ on: form.create_nonpen }" @click="toggleCreateNonpen">
-              <div class="tp-create-check">
-                <el-icon v-if="form.create_nonpen" :size="14"><Check /></el-icon>
-              </div>
-              <span class="tp-create-title">创建漏扫基线工单</span>
-              <span class="tp-create-desc">勾选后展开测试项；保存时自动同步漏扫基线工单</span>
+            <el-radio-group v-model="nonpenChoice" data-test="nonpen-choice" @change="onNonpenChoiceChange">
+              <el-radio-button value="create" data-test="nonpen-choice-create">创建漏扫基线工单</el-radio-button>
+              <el-radio-button value="none" data-test="nonpen-choice-none">无漏扫基线</el-radio-button>
+            </el-radio-group>
+            <div class="text-xs mt-1" style="color: var(--tl-text-3)">
+              <template v-if="nonpenChoice === 'create'">保存时自动同步一张漏扫基线工单（共享工单ID）</template>
+              <template v-else-if="nonpenChoice === 'none'">已确认本工单无需漏扫基线，保存时不会联动创建</template>
+              <template v-else>请选择是否需要同步创建漏扫基线工单</template>
             </div>
-            <div v-if="form.create_nonpen" class="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-2">
-              <div v-for="t in nonpenItems()" :key="t.key" class="test-item-check"
-                   :class="{ checked: form.nonpen_test_items.includes(t.key) }" @click="toggleNonpenItem(t.key)">
-                <div class="tick"><el-icon v-if="form.nonpen_test_items.includes(t.key)" :size="13"><Check /></el-icon></div>
-                <div>
-                  <div class="ti-name">{{ t.name }}</div>
-                  <div class="ti-desc">{{ t.desc }}</div>
-                </div>
+          </div>
+        </el-form-item>
+        <el-form-item v-if="mode === 'create' && nonpenChoice === 'create'" label="测试项" prop="nonpen_test_items">
+          <div class="w-full grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div v-for="t in nonpenItems()" :key="t.key" class="test-item-check"
+                 :class="{ checked: form.nonpen_test_items.includes(t.key) }" @click="toggleNonpenItem(t.key)">
+              <div class="tick"><el-icon v-if="form.nonpen_test_items.includes(t.key)" :size="13"><Check /></el-icon></div>
+              <div>
+                <div class="ti-name">{{ t.name }}</div>
+                <div class="ti-desc">{{ t.desc }}</div>
               </div>
             </div>
           </div>
@@ -375,25 +379,51 @@ function onCancelMandays() {
   form.value.actual_mandays = autoMandays.value
 }
 
+// 「创建 / 无漏扫基线」三态：未选择 / 创建 / 确认无基线。后两者互斥，且只能由用户显式选择，
+// 不预选，避免默认漏填
+const nonpenChoice = ref<'' | 'create' | 'none'>('')
+
 const requireNonpenItems: FormItemRule['validator'] = (_rule, value, callback) => {
-  if (!form.value.id && form.value.create_nonpen && !(value ?? []).length) {
-    callback(new Error('已勾选「创建漏扫基线工单」，请至少选择一个非渗透测试项'))
+  if (props.mode === 'create' && nonpenChoice.value === 'create' && !(value ?? []).length) {
+    callback(new Error('请至少选择一个非渗透测试项'))
   } else {
     callback()
   }
 }
-const requireTicketSource: FormItemRule['validator'] = (_rule, _value, callback) => {
-  if (!form.value.id && form.value.create_nonpen && !form.value.ticket_id_manual && !form.value.receive_time) {
-    callback(new Error('已勾选「创建漏扫基线工单」，请填写「需求接收日期」（用于生成共享工单ID）或手动指定工单ID'))
+const requireNonpenChoice: FormItemRule['validator'] = (_rule, _value, callback) => {
+  if (!nonpenChoice.value) {
+    callback(new Error('请选择是否需要同步创建漏扫基线工单'))
   } else {
     callback()
   }
 }
-const planRules: FormRules = {
-  system_name: [{ required: true, whitespace: true, message: '请填写测试系统', trigger: 'blur' }],
-  nonpen_test_items: [{ validator: requireNonpenItems }],
-  receive_time: [{ validator: requireTicketSource }],
+// 预估人天默认 0 与「未填写」不可区分，故按「必须给出大于 0 的预估」判定
+const requireEstMandays: FormItemRule['validator'] = (_rule, value, callback) => {
+  if (!(Number(value) > 0)) {
+    callback(new Error('请填写大于 0 的预估人天'))
+  } else {
+    callback()
+  }
 }
+// 必填约束只作用于新增：编辑态可能保存存量缺字段的工单，强行拦截会让人无法保存
+const planRules = computed<FormRules>(() => {
+  const rules: FormRules = {
+    system_name: [{ required: true, whitespace: true, message: '请填写测试系统', trigger: 'blur' }],
+  }
+  if (props.mode !== 'create') return rules
+  return {
+    ...rules,
+    plan_name: [{ required: true, whitespace: true, message: '请填写计划名称', trigger: 'blur' }],
+    asset_ids: [{ type: 'array', required: true, message: '请选择关联资产', trigger: 'change' }],
+    test_type: [{ required: true, message: '请选择测试类型', trigger: 'change' }],
+    department: [{ required: true, message: '请选择所属部门', trigger: 'change' }],
+    ticket_time: [{ required: true, message: '请选择工单提起日期', trigger: 'change' }],
+    receive_time: [{ required: true, message: '请选择需求接收日期', trigger: 'change' }],
+    est_mandays: [{ required: true, validator: requireEstMandays, trigger: 'change' }],
+    create_nonpen: [{ required: true, validator: requireNonpenChoice }],
+    nonpen_test_items: [{ required: true, validator: requireNonpenItems }],
+  }
+})
 
 // 旧数据的值可能不在字典/组织列表中，临时追加以正常回显
 const testTypeOptions = computed(() =>
@@ -406,9 +436,20 @@ const departmentOptions = computed(() =>
     : departments.value)
 const assetLabels = computed(() => assetOptions.value.map((o) => o.label))
 
-function toggleCreateNonpen() {
-  form.value.create_nonpen = !form.value.create_nonpen
-  if (!form.value.create_nonpen) form.value.nonpen_test_items = []
+watch(nonpenChoice, (choice) => {
+  const create = choice === 'create'
+  if (form.value.create_nonpen !== create) form.value.create_nonpen = create
+  if (!create && form.value.nonpen_test_items.length) form.value.nonpen_test_items = []
+})
+
+// 切换后立即重校验，让互斥选项带来的错误提示即时消失（测试项区块仅在「创建」时挂载）
+async function onNonpenChoiceChange() {
+  const fields = nonpenChoice.value === 'create'
+    ? ['create_nonpen', 'nonpen_test_items']
+    : ['create_nonpen']
+  // 测试项区块随 v-if 挂载，等渲染完成再校验，否则找不到该字段
+  await nextTick()
+  void formRef.value?.validateField(fields).catch(() => undefined)
 }
 
 function toggleNonpenItem(key: string) {
@@ -541,6 +582,10 @@ async function onCancel() {
 function hydrate(plan?: TestingPlan | null) {
   hydrating = true
   form.value = plan ? { ...emptyForm(), ...plan } : emptyForm()
+  // 联动选项不预选：编辑态本就不显示该区块，新增态必须由用户显式二选一
+  nonpenChoice.value = ''
+  form.value.create_nonpen = false
+  form.value.nonpen_test_items = []
   originalStatus.value = form.value.status
   forceStatusUnlocked.value = false
   forceStatusConfirmation.value = ''

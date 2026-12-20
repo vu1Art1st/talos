@@ -816,43 +816,6 @@ onBeforeUnmount(() => {
   margin-right: 2px;
 }
 
-/* ---------- 创建漏扫基线工单（联动） ---------- */
-/* 单行布局：圆圈、标题、说明文字垂直居中共用一条水平轴线；wrap 兜底窄屏换行 */
-.tp-create-head {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-  padding: 10px 12px;
-  border: 0.5px dashed var(--tl-border);
-  border-radius: 8px;
-  cursor: pointer;
-  transition: border-color 250ms ease-out, background-color 250ms ease-out;
-}
-.tp-create-head:hover { border-color: var(--el-color-primary); }
-.tp-create-head.on {
-  border-color: var(--el-color-primary);
-  background: var(--el-color-primary-light-9);
-}
-.tp-create-check {
-  width: 20px;
-  height: 20px;
-  flex: none;
-  border-radius: 50%;
-  border: 0.5px solid var(--tl-border);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transition: border-color 250ms ease-out, background-color 250ms ease-out;
-}
-.tp-create-head.on .tp-create-check {
-  border-color: var(--el-color-primary);
-  background: var(--el-color-primary);
-  color: var(--tl-on-primary);
-}
-.tp-create-title { font-size: 14px; font-weight: 500; }
-.tp-create-desc { font-size: 12px; color: var(--tl-text-3); }
-
 /* 结论输出：结论文字卡片 */
 .conclusion-box {
   padding: 12px 14px;

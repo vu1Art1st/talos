@@ -1065,7 +1065,8 @@ export type PlanDashboardKind = 'all' | 'only' | 'linked'
 export type PlanDashboardCalc = 'actual' | 'smooth'
 
 /** 工单看板展示形态 */
-export type PlanDashboardDisplay = 'bar' | 'area'
+// area = 堆叠面积（沿用历史 URL 取值，保持书签兼容）；area-unstacked = 各系列独立从 0 起算的面积图
+export type PlanDashboardDisplay = 'bar' | 'area' | 'area-unstacked'
 
 export interface PlanDashboardBucket {
   key: string
