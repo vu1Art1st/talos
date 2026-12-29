@@ -49,8 +49,7 @@ async def missing_export_fields(session: AsyncSession, report: Report) -> list[s
         missing.append(MISSING_TEST_PERIOD)
 
     plan = await report_meta.resolve_plan(session, report)
-    sections = report_meta.build_sections(report)
-    vulns, assets = await report_meta.collect_vulns_and_assets(session, sections)
+    sections, vulns, assets, _snap_is_retest = await report_meta.collect_snapshot_vulns_for_export(session, report)
     targets = await asyncio.to_thread(
         build_target_info,
         meta={"target_ip": report.target_ip},

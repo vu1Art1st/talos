@@ -5,7 +5,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.constants import VUL_LAYER, VUL_LEVEL, VUL_STATUS, VUL_TRANSITIONS, VUL_TYPE, VulStatus
+from app.constants import (
+    VUL_LEVEL,
+    VUL_STATUS,
+    VUL_TRANSITIONS,
+    VulStatus,
+)
 from app.core.deps import get_current_user, require_perm, user_permissions
 from app.core.query import get_or_404, paginate, apply_sort, parse_int_list, parse_str_list
 from app.core.timeutil import parse_date
@@ -27,10 +32,11 @@ from app.models import (
 )
 from app.schemas import (
     Page,
+    RetestConclusionIn,
+    RetestRevokeIn,
     VulBatchDeleteIn,
     VulBatchIn,
     VulDelayIn,
-    VulFieldsIn,
     VulIn,
     VulLogOut,
     VulOut,
@@ -39,7 +45,9 @@ from app.schemas import (
     VulTransitionIn,
     VulUpdateIn,
 )
-from app.services import plan_service, sla_service, stats_cache, vul_export, vul_service
+from app.services import (
+    plan_service, retest_batch_service, sla_service, stats_cache, vul_export, vul_service,
+)
 from app.services.audit_service import audit, resolve_realnames
 from app.services.notify_service import notify
 
@@ -81,6 +89,12 @@ async def build_vul_out(
     if can_edit is None:
         can_edit = await _can_edit_vul(session, vul, user) if user is not None else False
     out.can_edit = can_edit
+    if user is not None:
+        caps = await retest_batch_service.compute_retest_capabilities(session, [vul], user)
+        cap = caps.get(vul.id, {})
+        out.can_retest = bool(cap.get("can_retest", False))
+        out.retest_action = cap.get("retest_action")
+        out.active_round_id = cap.get("active_round_id")
     out.asset_ids = [a.id for a in vul.assets]
     # 归属部门取自关联资产，去重后拼接
     out.department = "、".join(dict.fromkeys(a.department for a in vul.assets if a.department))
@@ -430,12 +444,19 @@ async def list_vulns(
     total, vulns = await paginate(session, stmt, page, size)
     plan_ids = {v.testing_plan_id for v in vulns if v.testing_plan_id is not None}
     claimed_plan_ids = await _claimed_plan_ids(session, plan_ids, user.id)
-    return Page(total=total, items=[
-        await build_vul_out(
-            session, v, user,
-            can_edit=_can_edit_with_claims(v, user, claimed_plan_ids),
+    retest_caps = await retest_batch_service.compute_retest_capabilities(session, list(vulns), user)
+    items = []
+    for v in vulns:
+        out = await build_vul_out(
+            session, v, user, can_edit=_can_edit_with_claims(v, user, claimed_plan_ids),
         )
-        for v in vulns
+        cap = retest_caps.get(v.id, {})
+        out.can_retest = bool(cap.get("can_retest", False))
+        out.retest_action = cap.get("retest_action")
+        out.active_round_id = cap.get("active_round_id")
+        items.append(out)
+    return Page(total=total, items=[
+        out for out in items
     ])
 
 
@@ -859,12 +880,18 @@ async def update_vuln(
     await _check_vul_edit_access(session, vul, user)
     data = body.model_dump()
     asset_ids = data.pop("asset_ids", [])
-    new_status = data.pop("status", None)
-    old_status = vul.status
     old_plan_id = vul.testing_plan_id
     old_level = vul.level
-    if data.get("testing_plan_id") != old_plan_id:
-        await _check_plan_access(session, data.get("testing_plan_id"), user)
+    new_plan_id = data.pop("testing_plan_id", None)
+    # 表单未传或传 null 视为保持原归属；非空且与原值不同才视为变更归属
+    if new_plan_id is None:
+        new_plan_id = old_plan_id
+    if new_plan_id != old_plan_id:
+        # 已归属工单的漏洞不允许通过基础表单摘走或改挂，只能走专门的关联/转移动作
+        if old_plan_id is not None:
+            raise HTTPException(400, "已关联工单的漏洞不能通过编辑表单变更所属工单")
+        await _check_plan_access(session, new_plan_id, user)
+        data["testing_plan_id"] = new_plan_id
     for k, v in data.items():
         setattr(vul, k, v)
     # 关联渗透测试工单：来源恒为「渗透测试工单」，不可通过编辑修改来源值
@@ -876,11 +903,6 @@ async def update_vuln(
         sla_config = await sla_service.get_config(session)
         sla_service.apply_to_vul(vul, sla_config, await sla_service.load_policies(session))
     vul_service.add_log(session, vul, user, "编辑漏洞")
-    done_plans: list = []
-    # 编辑页下拉直接调整状态：写日志并双向联动报告/测试计划状态
-    if new_status is not None and new_status != vul.status:
-        await vul_service.set_status(session, vul, new_status, user, "编辑页调整状态")
-        done_plans = await vul_service.sync_plan_retest_state(session, [vul.id])
     # 等级或关联计划变化后重算涉及计划的统计；新关联计划若已确认无漏洞则自动重开
     await plan_service.reopen_passed_plan(session, vul.testing_plan_id)
     affected_plans = {old_plan_id, vul.testing_plan_id}
@@ -889,11 +911,11 @@ async def update_vuln(
         session, plan_ids=[pid for pid in affected_plans if pid is not None],
     )
     for plan_id in affected_plans:
-        await plan_service.refresh_stats(session, plan_id)
+        if plan_id is not None:
+            await plan_service.refresh_stats(session, plan_id)
     await session.commit()
     await session.refresh(vul)
     stats_cache.invalidate()
-    await _notify_transition(request, session, user, vul, old_status, new_status, done_plans)
     return await build_vul_out(session, vul, user)
 
 
@@ -965,74 +987,17 @@ async def allowed_transitions(
     session: AsyncSession = Depends(get_session),
 ):
     vul = await get_or_404(session, Vul, vul_id, "漏洞不存在")
+    targets = {
+        s for s in VUL_TRANSITIONS.get(vul.status, set())
+        if vul_service.can_transition(vul.status, s) and s != VulStatus.FIXED
+    }
+    if vul.status == VulStatus.RETESTING:
+        # 复测中→修复中属「复测未通过」结论，必须经结论接口提交详情，不放在纯状态流转里
+        targets.discard(VulStatus.FIXING)
     return [
         {"status": s, "name": VUL_STATUS[s]}
-        for s in sorted(VUL_TRANSITIONS.get(vul.status, set()))
+        for s in sorted(targets)
     ]
-
-
-@router.post("/{vul_id}/status", response_model=VulOut)
-async def set_vuln_status(
-    vul_id: int,
-    body: VulTransitionIn,
-    request: Request,
-    user: User = Depends(require_perm("vuln:audit")),
-    session: AsyncSession = Depends(get_session),
-):
-    """直接设置漏洞状态（报告编辑页状态标签点选），不受状态机流转限制。"""
-    vul = await get_or_404(session, Vul, vul_id, "漏洞不存在")
-    await _check_vul_edit_access(session, vul, user)
-    old_status = vul.status
-    await vul_service.set_status(session, vul, body.status, user, body.comment or "报告编辑页调整状态")
-    # 状态任意变化均双向联动报告/测试计划（闭环标记与回退）
-    done_plans = await vul_service.sync_plan_retest_state(session, [vul.id])
-    await session.commit()
-    await session.refresh(vul)
-    stats_cache.invalidate()
-    if body.status != old_status:
-        await audit(session, request, "vuln_transition", user, {
-            "target": f"vulns/{vul_id}", "title": vul.title,
-            "from": VUL_STATUS.get(old_status, str(old_status)), "to": VUL_STATUS.get(body.status, str(body.status)),
-        })
-    await _notify_transition(request, session, user, vul, old_status, body.status, done_plans)
-    return await build_vul_out(session, vul, user)
-
-
-@router.patch("/{vul_id}/fields", response_model=VulOut)
-async def patch_vuln_fields(
-    vul_id: int,
-    body: VulFieldsIn,
-    user: User = Depends(require_perm("vuln:audit")),
-    session: AsyncSession = Depends(get_session),
-):
-    """报告编辑页下拉框快捷调整漏洞字段（状态/等级/类型/所在层），仅更新传入且有变化的字段。"""
-    vul = await get_or_404(session, Vul, vul_id, "漏洞不存在")
-    dicts = {"level": VUL_LEVEL, "vul_type": VUL_TYPE, "layer": VUL_LAYER}
-    changed_fields = []
-    for field, label in (("level", "漏洞等级"), ("vul_type", "漏洞类型"), ("layer", "所在层")):
-        value = getattr(body, field)
-        if value is None or value == getattr(vul, field):
-            continue
-        if value not in dicts[field]:
-            raise HTTPException(400, f"非法{label}: {value}")
-        old = getattr(vul, field)
-        setattr(vul, field, value)
-        changed_fields.append(f"{label} {dicts[field][old]} → {dicts[field][value]}")
-    if changed_fields:
-        vul_service.add_log(session, vul, user, "报告编辑页调整字段", "；".join(changed_fields))
-    status_changed = body.status is not None and body.status != vul.status
-    if status_changed:
-        await vul_service.set_status(session, vul, body.status, user, "报告编辑页调整状态")
-        await vul_service.sync_plan_retest_state(session, [vul.id])
-    # 等级变化后重算关联计划的漏洞统计与 SLA 截止时间
-    if any(f.startswith("漏洞等级") for f in changed_fields):
-        sla_config = await sla_service.get_config(session)
-        sla_service.apply_to_vul(vul, sla_config, await sla_service.load_policies(session))
-        await plan_service.refresh_stats(session, vul.testing_plan_id)
-    await session.commit()
-    await session.refresh(vul)
-    stats_cache.invalidate()
-    return await build_vul_out(session, vul, user)
 
 
 @router.post("/{vul_id}/transition", response_model=VulOut)
@@ -1045,19 +1010,41 @@ async def transition_vuln(
 ):
     vul = await get_or_404(session, Vul, vul_id, "漏洞不存在")
     await _check_vul_edit_access(session, vul, user)
+    if not (user_permissions(user) & {"*", "vuln:audit"}):
+        raise HTTPException(403, "缺少权限: vuln:audit")
+    if body.status in (VulStatus.FIXED, VulStatus.FIXING) and vul.status == VulStatus.RETESTING:
+        if not (body.retest_html or "").strip():
+            raise HTTPException(400, "请通过「提交复测结论」填写本轮验证详情后提交结论")
+        round_ = await retest_batch_service.get_active_round(session, vul.testing_plan_id or 0)
+        if round_ is None:
+            raise HTTPException(400, "当前工单没有进行中的复测批次")
+        conclusion = "fixed" if body.status == VulStatus.FIXED else "unfixed"
+        _, plan, _ = await retest_batch_service.submit_conclusion(
+            session, vul, round_id=round_.id, conclusion=conclusion,
+            content_html=body.retest_html or "", content_json=body.retest_json,
+            title=None, user=user,
+        )
+        await session.commit()
+        await session.refresh(vul)
+        stats_cache.invalidate()
+        await audit(session, request, "vuln_retest_conclusion", user, {
+            "target": f"vulns/{vul_id}", "title": vul.title,
+            "round_id": round_.id, "conclusion": conclusion, "plan_id": plan.id,
+        })
+        await _notify_transition(request, session, user, vul, VulStatus.RETESTING, vul.status, [])
+        return await build_vul_out(session, vul, user)
     old_status = vul.status
-    # 复测编辑面板可随流转一并提交复测详情
-    comment = body.comment
-    if body.retest_html is not None:
-        vul.retest_html = body.retest_html
-        vul.retest_json = body.retest_json
-        comment = comment or "复测详情已更新"
-    await vul_service.transition(
-        session, vul, body.status, user, comment,
-        retest_submitted=body.retest_html is not None,
-    )
+    if body.status == VulStatus.UNFIXED and (vul.status == VulStatus.FIXED or vul.is_retest):
+        await retest_batch_service.reopen_to_unfixed(
+            session, vul, operator=user, comment=body.comment,
+        )
+    else:
+        await vul_service.transition(
+            session, vul, body.status, user, body.comment, retest_submitted=False,
+        )
     # 状态流转后双向联动报告/测试计划（全部闭环自动标记完成，回退自动重开）
     done_plans = await vul_service.sync_plan_retest_state(session, [vul.id])
+    await retest_batch_service.reconcile_active_round(session, vul.testing_plan_id)
     await session.commit()
     await session.refresh(vul)
     stats_cache.invalidate()
@@ -1141,26 +1128,117 @@ async def create_retest_record(
     session: AsyncSession = Depends(get_session),
 ):
     vul = await get_or_404(session, Vul, vul_id, "漏洞不存在")
+    from app.services.retest_batch_service import _has_audit_perm
+    if not _has_audit_perm(user):
+        raise HTTPException(403, "缺少权限: vuln:audit")
     await _check_vul_edit_access(session, vul, user)
-    record = VulRetestRecord(
-        vul_id=vul_id, title=body.title,
-        content_html=body.content_html, content_json=body.content_json,
-        creator_id=user.id, username=user.username,
+    if body.status is None:
+        # 未关联工单的独立漏洞允许维护纯文字归档备注（不参与状态与轮次闭环）；
+        # 已关联工单的漏洞必须走批次结论，保证状态与记录一致。
+        if vul.testing_plan_id is not None:
+            raise HTTPException(400, "工单内漏洞请使用「提交复测结论」并选择复测结论")
+        if not (body.content_html or "").strip():
+            raise HTTPException(400, "请填写复测内容")
+        record = VulRetestRecord(
+            vul_id=vul.id, title=body.title,
+            content_html=body.content_html, content_json=body.content_json,
+            creator_id=user.id, username=user.username,
+        )
+        session.add(record)
+        vul_service.add_log(session, vul, user, "新增复测备注")
+        await session.flush()
+        await vul_service.sync_vul_retest_html(session, vul)
+        await session.commit()
+        await session.refresh(record)
+        return record
+    if body.status not in (VulStatus.FIXED, VulStatus.FIXING):
+        raise HTTPException(400, "复测结论仅支持已修复或复测未修复")
+    from app.services.retest_batch_service import _has_audit_perm
+    if not _has_audit_perm(user):
+        raise HTTPException(403, "缺少权限: vuln:audit")
+    round_ = await retest_batch_service.get_active_round(session, vul.testing_plan_id or 0)
+    if round_ is None:
+        raise HTTPException(400, "当前没有进行中的复测批次，请先发起复测")
+    conclusion = "fixed" if body.status == VulStatus.FIXED else "unfixed"
+    try:
+        from pydantic import ValidationError
+        from app.schemas import RetestConclusionIn as _RC
+
+        rc = _RC(round_id=round_.id, conclusion=conclusion, content_html=body.content_html, title=body.title)
+    except (ValueError, ValidationError):
+        raise HTTPException(400, "选择复测结论前请先填写复测详情") from None
+    record, plan, round_row = await retest_batch_service.submit_conclusion(
+        session, vul, round_id=round_.id, conclusion=rc.conclusion,
+        content_html=rc.content_html, content_json=body.content_json,
+        title=rc.title, user=user,
     )
-    session.add(record)
-    vul_service.add_log(session, vul, user, "新增复测记录")
-    await session.flush()
-    await vul_service.sync_vul_retest_html(session, vul)
+    _ = plan, round_row
     old_status = vul.status
-    done_plans: list = []
-    # 创建复测记录时可一并调整漏洞状态（复测未修复回修复中 / 已修复）：
-    # 先聚合复测内容再流转，确保复测结论校验（必须填写复测详情）能够通过。
-    if body.status is not None and body.status != vul.status:
-        await vul_service.transition(session, vul, body.status, user, "新增复测记录调整状态")
-        done_plans = await vul_service.sync_plan_retest_state(session, [vul.id])
     await session.commit()
     await session.refresh(record)
-    await _notify_transition(request, session, user, vul, old_status, body.status, done_plans)
+    stats_cache.invalidate()
+    await audit(session, request, "vuln_retest_conclusion", user, {
+        "target": f"vulns/{vul_id}", "round_id": record.round_id, "conclusion": conclusion,
+    })
+    await _notify_transition(request, session, user, vul, old_status, vul.status, [])
+    return record
+
+
+@router.post("/{vul_id}/retest-conclusions", response_model=VulRetestRecordOut)
+async def submit_retest_conclusion(
+    vul_id: int,
+    body: RetestConclusionIn,
+    request: Request,
+    user: User = Depends(require_perm("vuln:audit")),
+    session: AsyncSession = Depends(get_session),
+):
+    vul = await get_or_404(session, Vul, vul_id, "漏洞不存在")
+    record, _plan, _round = await retest_batch_service.submit_conclusion(
+        session, vul, round_id=body.round_id, conclusion=body.conclusion,
+        content_html=body.content_html, content_json=None, title=body.title, user=user,
+    )
+    new_status = int(vul.status)
+    await session.commit()
+    await session.refresh(record)
+    stats_cache.invalidate()
+    await audit(session, request, "vuln_retest_conclusion", user, {
+        "target": f"vulns/{vul_id}", "title": vul.title,
+        "round_id": body.round_id, "conclusion": body.conclusion, "to": VUL_STATUS.get(new_status, ""),
+    })
+    await notify(
+        request.app, session, "vuln_transition", title=vul.title,
+        **{"from": "复测中", "to": VUL_STATUS.get(new_status, "")},
+        operator=user.realname or user.username,
+    )
+    return record
+
+
+@router.post("/{vul_id}/retest-conclusions/{record_id}/revoke", response_model=VulRetestRecordOut)
+async def revoke_retest_conclusion(
+    vul_id: int,
+    record_id: int,
+    body: RetestRevokeIn,
+    request: Request,
+    user: User = Depends(require_perm("vuln:audit")),
+    session: AsyncSession = Depends(get_session),
+):
+    vul = await get_or_404(session, Vul, vul_id, "漏洞不存在")
+    record, plan, round_row = await retest_batch_service.revoke_conclusion(
+        session, vul, record_id, reason=body.reason, user=user,
+    )
+    detail = dict(session.info.pop("last_retest_revoke_detail", {}))
+    detail.update({"target": f"vulns/{vul_id}", "title": vul.title, "plan_id": plan.id})
+    round_no = round_row.round_no
+    await session.commit()
+    await session.refresh(record)
+    stats_cache.invalidate()
+    await audit(session, request, "vuln_retest_revoke", user, detail)
+    await notify(
+        request.app, session, "vuln_transition",
+        title=f"{vul.title}（第 {round_no} 轮结论已撤销）",
+        **{"from": VUL_STATUS.get(detail.get("from_status", 60), ""), "to": "复测中"},
+        operator=user.realname or user.username,
+    )
     return record
 
 
@@ -1175,6 +1253,8 @@ async def update_retest_record(
     record = await _get_retest_record(session, vul_id, record_id)
     vul = await get_or_404(session, Vul, vul_id, "漏洞不存在")
     await _check_vul_edit_access(session, vul, user)
+    if record.conclusion is not None:
+        raise HTTPException(400, "批次复测结论不支持直接修改内容，请使用「撤销本次复测结论」")
     record.title = body.title
     record.content_html = body.content_html
     record.content_json = body.content_json
@@ -1195,9 +1275,26 @@ async def delete_retest_record(
     record = await _get_retest_record(session, vul_id, record_id)
     vul = await get_or_404(session, Vul, vul_id, "漏洞不存在")
     await _check_vul_edit_access(session, vul, user)
+    if record.conclusion is not None:
+        raise HTTPException(400, "批次复测结论不支持删除，请使用「撤销本次复测结论」保留痕迹")
     vul_service.add_log(session, vul, user, "删除复测记录", f"记录 #{record_id}")
     await session.delete(record)
     await session.flush()
+    if vul.status == VulStatus.FIXED and vul.testing_plan_id is not None:
+        remaining = await session.scalar(
+            select(func.count(VulRetestRecord.id)).where(
+                VulRetestRecord.vul_id == vul.id,
+                VulRetestRecord.revoked_at.is_(None),
+            )
+        )
+        if not remaining:
+            vul.status = VulStatus.FIXING
+            vul.fix_time = None
+            vul_service.add_log(session, vul, user, "删除复测记录回退状态", f"记录 #{record_id} 已删，退回修复中")
     await vul_service.sync_vul_retest_html(session, vul)
+    await retest_batch_service.reconcile_active_round(session, vul.testing_plan_id)
+    if vul.testing_plan_id is not None:
+        await plan_service.refresh_stats(session, vul.testing_plan_id)
     await session.commit()
+    stats_cache.invalidate()
     return {"msg": "删除成功"}

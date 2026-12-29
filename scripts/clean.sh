@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Talos 本地垃圾文件清理（Linux / macOS / WSL；与 scripts/clean.ps1 行为对齐）。
+# Talos 本地垃圾文件清理（Linux / macOS；与 Windows 的 scripts/clean.ps1 行为对齐）。
 #
 # 定位：**只清可再生的本地产物**（缓存 / 临时 / 构建输出 / 测试残留），
 # 绝不碰数据类目录（备份、本机数据库、应用存储、venv、node_modules）。

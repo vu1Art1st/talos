@@ -313,10 +313,12 @@ async def test_report_retest_state_covers_import_retest_round(client: AsyncClien
     # 模拟存量数据：轮次有复测报告（report_id）但源报告为空（「报告导入复测」当时的写入形态）
     from app.db import async_session_maker
     from app.models import TestingPlanRetestRound
+    from app.core.timeutil import now as tz_now
 
     async with async_session_maker() as session:
         session.add(TestingPlanRetestRound(
             plan_id=plan_id, round_no=1, source="报告导入复测", report_id=retest_report,
+            done_time=tz_now(), target_vul_ids=[vul_a, vul_b],
         ))
         await session.commit()
 
@@ -331,8 +333,10 @@ async def test_report_retest_state_covers_import_retest_round(client: AsyncClien
     assert states[other_report] == "none"  # 章节漏洞未被本轮复测覆盖 → 不误标
 
     # 章节漏洞闭环（修复中 50 → 复测中 55 → 已修复 60）→ 复测完成；无关报告仍为未发起复测
-    for vid in (vul_a, vul_b):
-        await _transition(client, auth, vid, 55)
+    start_resp = await client.post(
+        f"/api/v1/reports/{first_report}/retest", headers=auth,
+    )
+    assert start_resp.status_code == 200, start_resp.text
     assert (await states_of())[first_report] == "ongoing"
     for vid in (vul_a, vul_b):
         await _transition(client, auth, vid, 60, "<p>复测通过</p>")

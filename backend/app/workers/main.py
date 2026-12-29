@@ -161,8 +161,9 @@ async def export_report_task(ctx, job_id: int) -> None:
             meta = await report_meta.build_export_meta(
                 session, report, plan=plan, generator=generator
             )
-            sections = report_meta.build_sections(report)
-            vulns, assets = await report_meta.collect_vulns_and_assets(session, sections)
+            sections, vulns, assets, _snap_is_retest = (
+                await report_meta.collect_snapshot_vulns_for_export(session, report)
+            )
             plan_urls = report_meta.collect_plan_urls(plan)
 
             export_dir = settings.storage_sub("exports")

@@ -411,7 +411,7 @@ def start_retest_round(
     unfinished = [r for r in plan.retest_rounds if r.done_time is None]
     if unfinished:
         if not force:
-            return None
+            return unfinished[0]
         for r in unfinished:
             r.done_time = now()
     next_no = max((r.round_no for r in plan.retest_rounds), default=0) + 1

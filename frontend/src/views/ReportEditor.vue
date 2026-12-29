@@ -69,48 +69,43 @@
             <el-button size="small" type="danger" plain @click="removeSection(i)">删除</el-button>
           </div>
         </template>
-        <!-- 关联漏洞字段：与漏洞编辑页一致的固定下拉框，修改即时保存到漏洞记录 -->
-        <el-form v-if="sec.vul_id && vulnStates[sec.vul_id]" label-width="90px" class="mb-3">
-          <div class="grid grid-cols-1 md:grid-cols-3">
-            <el-form-item label="漏洞类型">
-              <el-select :model-value="vulnStates[sec.vul_id].vul_type" filterable class="w-full"
-                         @change="(v: number) => changeVulnField(sec.vul_id!, 'vul_type', v)">
-                <el-option v-for="(name, code) in meta?.vul_type" :key="code" :label="name" :value="Number(code)" />
-              </el-select>
-            </el-form-item>
-            <el-form-item label="漏洞等级">
-              <!-- 需求5：已有漏洞等级时不可修改（漏洞创建默认即有等级，基本恒为只读） -->
-              <el-select :model-value="vulnStates[sec.vul_id].level" class="w-full"
-                         :disabled="vulnStates[sec.vul_id].level != null"
-                         @change="(v: number) => changeVulnField(sec.vul_id!, 'level', v)">
-                <el-option v-for="(name, code) in meta?.vul_level" :key="code" :label="name" :value="Number(code)">
-                  <span class="flex items-center gap-1.5">
-                    <span class="inline-block w-2 h-2 rounded-full" :style="{ background: solidColor(levelColor(Number(code))) }" />
-                    <span :style="{ color: levelColor(Number(code)) }">{{ name }}</span>
-                  </span>
-                </el-option>
-              </el-select>
-            </el-form-item>
-            <el-form-item label="漏洞状态">
-              <el-select :model-value="vulnStates[sec.vul_id].status" class="w-full" placeholder="选择漏洞状态"
-                         @change="(v: number) => changeVulnField(sec.vul_id!, 'status', v)">
-                <el-option v-for="(name, code) in meta?.vul_status" :key="code" :label="name" :value="Number(code)">
-                  <span class="flex items-center gap-1.5">
-                    <span class="inline-block w-2 h-2 rounded-full" :style="{ background: solidColor(statusColor(Number(code))) }" />
-                    <span :style="{ color: statusColor(Number(code)) }">{{ name }}</span>
-                  </span>
-                </el-option>
-              </el-select>
-            </el-form-item>
-          </div>
-        </el-form>
+        <!-- 关联漏洞信息：只读标签展示，资料编辑与结论处理全部在本页就地完成 -->
+        <div v-if="sec.vul_id && vulnStates[sec.vul_id]" class="mb-3 flex flex-wrap items-center gap-3 text-sm">
+          <span class="text-gray-500">漏洞类型</span>
+          <span class="ktag">{{ meta?.vul_type?.[vulnStates[sec.vul_id].vul_type ?? 0] ?? '-' }}</span>
+          <span class="text-gray-500 ml-2">等级</span>
+          <span class="tl-tag" :style="levelSoftStyle(vulnStates[sec.vul_id].level ?? 30)">
+            {{ meta?.vul_level?.[vulnStates[sec.vul_id].level ?? 0] ?? '-' }}
+          </span>
+          <span class="text-gray-500 ml-2">状态</span>
+          <span class="tl-tag" :style="statusSoftStyleWithRetest(vulnStates[sec.vul_id].status, vulnStates[sec.vul_id].is_retest)">
+            {{ navStatusLabel(vulnStates[sec.vul_id]) }}
+          </span>
+          <span v-if="vulnStates[sec.vul_id].snapshot_frozen && isRetestReport" class="tl-tag" :style="softStyle('sage')">已冻结快照</span>
+          <div class="flex-1" />
+          <el-button v-if="vulnStates[sec.vul_id].can_edit" size="small" link type="primary"
+                     @click="openEditSectionVuln(sec.vul_id)">编辑漏洞资料</el-button>
+          <el-button size="small" link type="primary" @click="syncSectionFromVuln(sec)">同步最新资料到本章</el-button>
+        </div>
         <RichEditor v-model="sec.content_html"
                     @update:modelValue="markDirty"
                     @update:json="(j: unknown) => { sec.content_json = j; markDirty() }" />
 
-        <!-- 复测处理：复用 VulnRetestPanel（与渗透测试工单流程抽屉一致），支持结构化复测记录 -->
-        <div v-if="sec.vul_id" class="mt-4">
-          <VulnRetestPanel :vul-id="sec.vul_id" @changed="onRetestChanged" />
+        <!-- 初测报告按出具时快照展示，不展示后续复测记录；进行中复测报告可就地提交/撤销本轮结论 -->
+        <div v-if="sec.vul_id && isRetestReport" class="mt-4">
+          <div v-if="isSnapshotFrozen" class="mb-2 text-xs text-gray-500">
+            本轮复测已结束，以下为该轮结束时的复测结论快照；后续轮次记录请到最新复测批次查看。
+          </div>
+          <template v-if="isSnapshotFrozen">
+            <div v-if="vulnStates[sec.vul_id]?.retest_html" class="rounded border border-[var(--tl-border)] p-3">
+              <div class="mb-1 text-xs text-gray-500">本轮结束时复测详情</div>
+              <div class="rich-content text-sm" v-html="safeHtml(vulnStates[sec.vul_id].retest_html || '')" />
+            </div>
+            <div v-else class="text-xs text-gray-400">本轮无附加复测说明</div>
+          </template>
+          <VulnRetestPanel
+            v-else :key="`${report?.id}-${sec.vul_id}`" :vul-id="sec.vul_id" @changed="onRetestChanged"
+          />
         </div>
       </el-card>
 
@@ -162,8 +157,8 @@
               <el-icon v-if="dragIndex !== null" class="shrink-0 text-gray-300" :size="12"><Rank /></el-icon>
               <span class="truncate flex-1" :title="sec.title">{{ sec.title || '未命名章节' }}</span>
               <span v-if="sec.vul_id && vulnStates[sec.vul_id]" class="tl-tag shrink-0"
-                    :style="navStatusStyle(vulnStates[sec.vul_id].status)">
-                {{ navStatusLabel(vulnStates[sec.vul_id].status) }}
+                    :style="navStatusStyle(vulnStates[sec.vul_id])">
+                {{ navStatusLabel(vulnStates[sec.vul_id]) }}
               </span>
             </div>
           </template>
@@ -176,7 +171,8 @@
         <div class="space-y-2">
           <el-button type="primary" class="w-full" data-test="report-save"
                      :loading="saving" @click="saveManual">保存报告</el-button>
-          <el-button class="w-full !ml-0" @click="vulnFormVisible = true">录入漏洞</el-button>
+          <el-button v-if="canSubmitVuln" class="w-full !ml-0" @click="openCreateVulnForReport">录入漏洞并加入报告</el-button>
+          <el-button v-if="report?.testing_plan_id" class="w-full !ml-0" @click="retestDialogVisible = true">发起复测</el-button>
           <el-divider class="!my-3" />
           <el-button class="w-full" data-test="report-export-word" @click="doExport('docx')">
             <el-icon class="mr-1"><Document /></el-icon>导出 Word
@@ -220,10 +216,15 @@
 
   <FilePreviewDialog ref="previewRef" />
 
-  <el-dialog
-             :close-on-click-modal="false" v-model="vulnFormVisible" title="录入漏洞" width="800px" top="6vh">
-    <VulnFormPanel :plan-id="report?.testing_plan_id ?? null" @saved="onVulnFormSaved" />
-  </el-dialog>
+  <VulnFormDialog
+    v-model:visible="vulnFormVisible" :edit-id="editingVulnId"
+    :plan-id="report?.testing_plan_id ?? null" :report-id="editingVulnId ? null : report?.id"
+    :report-revision="report?.revision" @saved="onVulnFormSaved" @report-updated="onReportUpdated"
+  />
+  <StartRetestDialog
+    v-model:visible="retestDialogVisible" :plan-id="report?.testing_plan_id ?? null" :src-report-id="report?.id ?? null"
+    @started="onReportRetestStarted" @focus-current="onReportRetestStarted"
+  />
 </template>
 
 <style scoped>
@@ -266,18 +267,19 @@
 </style>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowDown, ArrowLeft, ArrowUp } from '@element-plus/icons-vue'
 import dayjs from 'dayjs'
 import client from '../api/client'
-import type { ExportFormat, ExportJob, ReportDetail, ReportSection, VulnState } from '../types'
+import type { ExportFormat, ExportJob, ReportDetail, ReportSection, Vuln, VulnState } from '../types'
 import { fmtTime } from '../utils/format'
 import RichEditor from '../components/RichEditor.vue'
 import FilePreviewDialog from '../components/FilePreviewDialog.vue'
-import VulnFormPanel from '../components/VulnFormPanel.vue'
+import VulnFormDialog from '../components/VulnFormDialog.vue'
 import VulnRetestPanel from '../components/VulnRetestPanel.vue'
+import StartRetestDialog from '../components/StartRetestDialog.vue'
 import { useAuthStore } from '../stores/auth'
 import { useExportJobs } from '../composables/useExportJobs'
 import { AUTOSAVE_STATE_LABEL, useAutosave } from '../composables/useAutosave'
@@ -287,18 +289,18 @@ import {
   exportJobColor,
   exportJobName,
   exportJobSoftStyle,
-  levelColor,
-  solidColor,
+  isRetestFailed,
+  levelSoftStyle,
   statusColor,
+  statusLabel,
   statusName,
   statusSoftStyle,
+  statusSoftStyleWithRetest,
+  softStyle,
 } from '../utils/colors'
+import { safeHtml } from '../utils/html'
 import type { AutosaveState } from '../composables/useAutosave'
 
-// 报告编辑页漏洞字段下拉框的中文名（提示消息用）
-const FIELD_LABELS: Record<string, string> = {
-  status: '漏洞状态', level: '漏洞等级', vul_type: '漏洞类型',
-}
 
 const auth = useAuthStore()
 const route = useRoute()
@@ -320,10 +322,20 @@ const vulnFormVisible = ref(false)
 // 关联漏洞状态与复测详情，key 为 vul_id
 const vulnStates = ref<Record<number, VulnState>>({})
 
-// 初测报告（标题不含「复测」）章节导航状态标签：修复中(50)显示为「未修复」（与导出报告口径一致，仅展示层）
+// 报告快照口径：初测报告恒显示「未修复」；复测报告优先使用后端快照标签
 const isRetestReport = computed(() => String(report.value?.title ?? '').includes('复测'))
-const navStatusLabel = (s: number) => (!isRetestReport.value && s === 50 ? statusName(10) : statusName(s))
-const navStatusStyle = (s: number) => (!isRetestReport.value && s === 50 ? statusSoftStyle(10) : statusSoftStyle(s))
+const isSnapshotFrozen = computed(() => isRetestReport.value && Boolean(report.value?.snapshot_frozen))
+
+function navStatusLabel(state: VulnState) {
+  if (state.display_status_label) return state.display_status_label
+  if (!isRetestReport.value) return statusName(10)
+  if (isRetestFailed(state.status, state.is_retest)) return '复测未通过'
+  return statusLabel(state.status, state.is_retest)
+}
+function navStatusStyle(state: VulnState) {
+  if (!isRetestReport.value) return statusSoftStyle(10)
+  return statusSoftStyleWithRetest(state.status, state.is_retest)
+}
 let jobTimer: number | undefined
 
 // 自动保存状态机（P0-5）：3 秒防抖自动保存 + 统一离页判定（路由离开 / 退出登录 / 关标签页）
@@ -385,13 +397,47 @@ async function loadVulnStates() {
   vulnStates.value = map
 }
 
-// 报告编辑页下拉框直接调整关联漏洞字段（状态/等级/类型/所在层），修改即时保存
-const FIELD_META_KEYS: Record<string, string> = { level: 'vul_level', vul_type: 'vul_type' }
+const retestDialogVisible = ref(false)
+const editingVulnId = ref<number | null>(null)
+const canSubmitVuln = computed(() => auth.hasPerm('vuln:submit'))
 
-async function changeVulnField(vulId: number, field: string, value: number) {
-  await client.patch(`/vulns/${vulId}/fields`, { [field]: value })
-  const label = field === 'status' ? statusName(value) : (meta.value?.[FIELD_META_KEYS[field]]?.[value] ?? value)
-  ElMessage.success(`${FIELD_LABELS[field]}已更新为「${label}」`)
+function openEditSectionVuln(vulId: number) {
+  editingVulnId.value = vulId
+  vulnFormVisible.value = true
+}
+
+async function openCreateVulnForReport() {
+  if (!report.value) return
+  if (hasUnsaved.value && !(await saveNow())) return
+  editingVulnId.value = null
+  vulnFormVisible.value = true
+}
+
+async function syncSectionFromVuln(sec: ReportSection) {
+  if (!sec.vul_id) return
+  try {
+    await ElMessageBox.confirm(
+      '将用漏洞档案中的最新标题、URL、描述、证明与修复建议覆盖本章正文，自定义的章节措辞会被替换，是否继续？',
+      '同步漏洞资料到本章',
+      { confirmButtonText: '确认同步', cancelButtonText: '取消', type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  const { data: vul } = await client.get<Vuln>(`/vulns/${sec.vul_id}`)
+  sec.title = vul.title
+  const urls = (vul.affected_url || '').split('\n').map((u) => u.trim()).filter(Boolean)
+  const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  const parts = [
+    `<p><strong>测试状态：</strong>${vul.is_retest ? '复测' : '初测'}</p>`,
+    `<p><strong>漏洞等级：</strong>${meta.value?.vul_level?.[vul.level] ?? vul.level}</p>`,
+    `<p><strong>漏洞链接：</strong>${urls.length ? urls.map(esc).join('<br/>') : '-'}</p>`,
+  ]
+  if (vul.description_html) parts.push(`<p><strong>漏洞描述：</strong></p>${vul.description_html}`)
+  if (vul.reproduce_html) parts.push(`<p><strong>漏洞证明：</strong></p>${vul.reproduce_html}`)
+  if (vul.solution_html) parts.push(`<p><strong>修复建议：</strong></p>${vul.solution_html}`)
+  sec.content_html = parts.join('')
+  markDirty()
   await loadVulnStates()
 }
 
@@ -562,7 +608,21 @@ async function onRetestChanged() {
 
 async function onVulnFormSaved() {
   vulnFormVisible.value = false
-  ElMessage.success('漏洞已录入')
+  await loadVulnStates()
+}
+
+async function onReportUpdated(data: ReportDetail) {
+  data.sections.sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+  report.value = data
+  markSaved()
+  vulnFormVisible.value = false
+  await loadVulnStates()
+  ElMessage.success('漏洞已加入当前报告章节')
+}
+
+async function onReportRetestStarted() {
+  retestDialogVisible.value = false
+  await loadVulnStates()
 }
 
 async function doExport(fmt: ExportFormat = 'docx') {
@@ -584,6 +644,14 @@ onMounted(async () => {
   jobTimer = window.setInterval(() => {
     if (jobs.value.some((j) => j.status === 'pending' || j.status === 'running')) loadJobs()
   }, 2000)
+})
+
+watch(() => route.params.id, async (next, prev) => {
+  if (!next || next === prev) return
+  if (hasUnsaved.value && !(await confirmLeave())) return
+  report.value = null
+  vulnStates.value = {}
+  await load()
 })
 
 // 路由离开（含浏览器返回 / 站内跳转）：与登出、关标签页共用同一判定

@@ -281,10 +281,12 @@ async def resolve_report_plan(
     report_date = batch_meta.get("report_date") or ""
     round_row = None
     if is_retest:
-        # 每份复测报告代表一轮复测：无论修复与否统一建轮（force 会把上一轮未闭环轮次打点后再开新一轮），
-        # 统一先置复测中，待本批漏洞入库后按「工单全部关联漏洞是否闭环」判定复测完成（见 confirm 收尾）
+        # 每份复测报告代表一轮复测：导入代表线下批次交付，先收口旧未闭环轮再开启新批次。
+        existing_open = [r for r in plan.retest_rounds if r.done_time is None]
+        for r in existing_open:
+            r.done_time = now()
         round_row = plan_service.start_retest_round(session, plan, "报告导入复测", user.id, force=True)
-        plan.status = 50  # 复测中：待收尾按工单整体闭环判定是否复测完成
+        plan.status = 50  # 复测中：入库后按本批目标集合判定闭环
     else:
         plan.status = 30  # 初测完成（等待业务系统提交复测）
         plan.first_test_done_time = report_date or plan.first_test_done_time
@@ -466,15 +468,13 @@ def update_vul_from_retest(
         vul.reproduce_html = rec.reproduce_html
     if solution_html:
         vul.solution_html = solution_html
-    if rec.retest_html:
-        vul.retest_html = rec.retest_html
     if is_retest:
         vul.is_retest = True
         if rec.fixed:
-            vul.status = 60  # 复测报告标记已修复
+            vul.status = 60
             vul.fix_time = now()
         else:
-            vul.status = 50  # 复测未修复：修复中 + is_retest，展示层为「复测未修复/复测未通过」
+            vul.status = 50
     return vul
 
 
@@ -652,8 +652,7 @@ async def auto_export_report(
     # 漏洞章节在新报告上为临时对象，flush 后重查确保导出内容完整
     await session.flush()
     await session.refresh(report, attribute_names=["sections"])
-    sections = report_meta.build_sections(report)
-    vulns, assets = await report_meta.collect_vulns_and_assets(session, sections)
+    sections, vulns, assets, _snap_is_retest = await report_meta.collect_snapshot_vulns_for_export(session, report)
 
     export_dir = settings.storage_sub("exports")
     stamp = now().strftime("%Y%m%d%H%M%S")
@@ -816,6 +815,7 @@ async def confirm_batch_internal(
         raise HTTPException(400, "仅报告格式批次支持追加工单认领者")
 
     kb_map = await load_knowledge_map(session, records)
+    rec_ret_html_map: dict[int, str] = {}
     created = 0
     new_vul_ids: list[int] = []
     new_vuln_objs: list[Vul] = []
@@ -826,6 +826,8 @@ async def confirm_batch_internal(
         if is_new:
             new_vul_ids.append(vul.id)
             new_vuln_objs.append(vul)
+        if rec.retest_html:
+            rec_ret_html_map[vul.id] = rec.retest_html
         created += 1
     # P1-1 SLA：新入库漏洞按当前策略计算修复截止时间（与站内录入同一实现）
     if new_vuln_objs:
@@ -836,11 +838,33 @@ async def confirm_batch_internal(
 
     # 报告导入复测没有「发起复测」入口可携带源报告，本批章节已入库后按同一规则推断并补写
     # （轮次 src_report_id 是报告维度复测三态的唯一权威判据；推断不出时留空，读取侧另有覆盖代偿）
+    imported_vul_ids = list(dict.fromkeys([r.vul_id for r in records if r.vul_id]))
     if is_retest and round_row is not None and report is not None:
+        from app.models import VulRetestRecord
+        from app.services import retest_batch_service
+
         await session.flush()
         round_row.src_report_id = await plan_service.infer_src_report_id(
             session, plan.id, report.id,
         )
+        round_row.target_vul_ids = imported_vul_ids
+        imported_vuls = list((
+            await session.execute(select(Vul).where(Vul.id.in_(imported_vul_ids)))
+        ).scalars().all()) if imported_vul_ids else []
+        for iv in imported_vuls:
+            conclusion = "fixed" if iv.status == 60 else "unfixed"
+            content = rec_ret_html_map.get(iv.id) or (
+                "<p>复测报告确认" + ("已修复" if conclusion == "fixed" else "未修复") + "</p>"
+            )
+            session.add(VulRetestRecord(
+                vul_id=iv.id, round_id=round_row.id, conclusion=conclusion,
+                title="复测报告导入", content_html=content,
+                creator_id=user.id, username=user.username,
+            ))
+        await session.flush()
+        for iv in imported_vuls:
+            await retest_batch_service._sync_vul_retest_html(session, iv)
+        await retest_batch_service.reconcile_active_round(session, plan.id)
 
     await finalize_confirm(
         session, batch, plan, report, report_auto_created, new_vul_ids, user,

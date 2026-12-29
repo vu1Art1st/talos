@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Talos 端到端测试编排（WSL / Linux / macOS；与 scripts/e2e.ps1 行为对齐）。
+# Talos 端到端测试编排（Linux / macOS；与 Windows 的 scripts/e2e.ps1 行为对齐）。
 #
 # 起一套**独立于开发栈**的 E2E 环境并跑 Playwright（系统 Chrome）：
 #   vulnplatform_e2e 库 → 迁移 → 种子 → api(27016) → 前端(27017) → playwright → 收摊

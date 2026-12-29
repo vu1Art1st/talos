@@ -44,6 +44,7 @@ async def report_title_exists(session: AsyncSession, title: str, plan_id: int | 
 async def create_retest_report(
     session: AsyncSession, src: Report, user: User,
     vul_snapshot: dict | None = None,
+    vul_ids: list[int] | None = None,
 ) -> Report:
     """基于原报告自动生成复测报告。
 
@@ -51,6 +52,7 @@ async def create_retest_report(
       同一天对同一来源重复发起复测导致标题重复时，自动追加「-1」「-2」后缀规避重名（不再复用旧报告）；
     - 测试周期：开始时间 = 发起复测当天，结束时间 = 生成当天（导出日期默认值，用户可手动修改）；
     - 章节复制原报告（保留漏洞关联），供复测编辑面板逐条处理；
+      传入 `vul_ids` 时仅用于显式限定章节子集，批次发起默认保留全部章节（含已修复漏洞）；
     - 实际人天自动计算 = 结束日期 - 开始日期；
     - retest_vul_snapshot：记录本次发起复测后关联漏洞的状态快照，供下次发起复测时判断是否更新。
     """
@@ -80,9 +82,11 @@ async def create_retest_report(
         auto_testers=True,
         retest_vul_snapshot=vul_snapshot,
     )
-    for s in src.sections:
+    allowed = set(vul_ids) if vul_ids is not None else None
+    new_sections = [s for s in src.sections if allowed is None or s.vul_id in allowed]
+    for idx, s in enumerate(new_sections):
         report.sections.append(ReportSection(
-            order=s.order, title=s.title,
+            order=idx, title=s.title,
             # 章节正文不内嵌复测详情：复制时剥离历史内嵌段，复测详情由漏洞字段单独维护
             content_html=strip_embedded_retest(s.content_html),
             content_json=s.content_json, vul_id=s.vul_id,
@@ -91,6 +95,6 @@ async def create_retest_report(
     await session.flush()
     report.actual_mandays = mandays_between(report.test_start, report.test_end)
     report.vul_edit_snapshot = await snapshot_vul_edits(
-        session, [s.vul_id for s in report.sections if s.vul_id]
+        session, [s.vul_id for s in new_sections if s.vul_id]
     )
     return report

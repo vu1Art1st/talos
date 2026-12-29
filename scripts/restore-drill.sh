@@ -2,7 +2,7 @@
 # P2-5 备份恢复演练：把最近备份导入独立数据库，执行迁移并校验关键计数，
 # 结果写入 backups/restore_drills/latest.json，供 /api/health/metrics 读取。
 #
-# 用法（仓库根目录 / WSL-Linux）：
+# 用法（Linux 部署服务器，仓库根目录）：
 #   bash scripts/restore-drill.sh [备份目录]
 # 默认备份目录为 backups/latest。脚本只操作 vulnplatform_restore_drill 临时库，
 # 不触碰生产库；失败时保留临时库与日志，便于人工排查后重跑。

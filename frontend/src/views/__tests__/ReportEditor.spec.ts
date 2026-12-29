@@ -37,6 +37,7 @@ vi.mock('../../composables/useExportJobs', () => ({
 // mock axios client：报告详情返回最小可渲染结构，其余接口返回空数据
 vi.mock('../../api/client', () => clientMockFactory())
 
+import type { ReportDetail } from '../../types'
 import ReportEditor from '../ReportEditor.vue'
 
 function reportFixture() {
@@ -116,6 +117,78 @@ describe('ReportEditor 视图', () => {
     expect(authorInput.exists()).toBe(true)
     expect((authorInput.element as HTMLInputElement).value).toBe('邢博宇、管理员、许宁安')
     expect(getMock.mock.calls.some(([url]) => url === '/users/options')).toBe(false)
+    wrapper.unmount()
+  })
+  it('初测报告展示快照「未修复」状态且不渲染实时复测面板', async () => {
+    getMock.mockImplementation(async (url: string) => {
+      if (url === '/reports/1') return { data: reportFixture() }
+      if (url === '/reports/1/vuln-states') {
+        return {
+          data: [{
+            vul_id: 77, status: 10, is_retest: false, vul_type: 1, level: 20,
+            display_status_label: '未修复', snapshot_frozen: true, can_edit: false,
+          }],
+        }
+      }
+      if (url === '/meta') return { data: metaFixture() }
+      return { data: [] }
+    })
+    const rep: ReportDetail = reportFixture()
+    rep.sections = [{ id: 2, order: 0, title: 'SQL注入', content_html: '<p>正文</p>', vul_id: 77 }]
+    getMock.mockImplementation(async (url: string) => {
+      if (url === '/reports/1') return { data: rep }
+      if (url === '/reports/1/vuln-states') {
+        return { data: [{ vul_id: 77, status: 10, is_retest: false, vul_type: 1, level: 20, display_status_label: '未修复', snapshot_frozen: true }] }
+      }
+      if (url === '/meta') return { data: metaFixture() }
+      return { data: [] }
+    })
+    const wrapper = mount(ReportEditor, {
+      global: {
+        plugins: [ElementPlus, createPinia()],
+        stubs: {
+          RichEditor: { template: '<div class="rich-stub" />' },
+          VulnRetestPanel: { template: '<div class="retest-stub" />' },
+          FilePreviewDialog: { template: '<div class="file-preview-stub" />' },
+        },
+      },
+    })
+    await flushPromises()
+    expect(wrapper.find('.retest-stub').exists()).toBe(false)
+    expect(wrapper.text()).toContain('未修复')
+    wrapper.unmount()
+  })
+
+  it('已冻结复测报告显示冻结快照说明且只读复测内容，不显示实时操作面板', async () => {
+    const rep: ReportDetail = { ...reportFixture(), title: '商城系统渗透测试复测报告', snapshot_frozen: true }
+    rep.sections = [{ id: 3, order: 0, title: '越权访问', content_html: '<p>正文</p>', vul_id: 88 }]
+    getMock.mockImplementation(async (url: string) => {
+      if (url === '/reports/1') return { data: rep }
+      if (url === '/reports/1/vuln-states') {
+        return {
+          data: [{
+            vul_id: 88, status: 50, is_retest: true, display_status_label: '复测未通过',
+            retest_html: '<p>本轮验证未通过</p>', snapshot_frozen: true,
+          }],
+        }
+      }
+      if (url === '/meta') return { data: metaFixture() }
+      return { data: [] }
+    })
+    const wrapper = mount(ReportEditor, {
+      global: {
+        plugins: [ElementPlus, createPinia()],
+        stubs: {
+          RichEditor: { template: '<div class="rich-stub" />' },
+          VulnRetestPanel: { template: '<div class="retest-stub" />' },
+          FilePreviewDialog: { template: '<div class="file-preview-stub" />' },
+        },
+      },
+    })
+    await flushPromises()
+    expect(wrapper.find('.retest-stub').exists()).toBe(false)
+    expect(wrapper.text()).toContain('本轮验证未通过')
+    expect(wrapper.text()).toContain('已冻结快照')
     wrapper.unmount()
   })
 })

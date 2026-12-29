@@ -611,12 +611,21 @@ async def test_testing_plan_workflow(client: AsyncClient, auth: dict):
     # 认领后可修改状态；退出认领后再改状态回到 403
     resp = await client.post(f"/api/v1/testing-plans/{plan_id}/claim", headers=auth2)
     assert len(resp.json()["testers"]) == 2
-    # 当前计划已处于复测完成(60)，认领后改回复测中(50)为合法流转
+    # 严格批次化：不直接修改工单状态回复测中，改走「发起复测」批次
     resp = await client.put(
         f"/api/v1/testing-plans/{plan_id}", headers=auth2, json={**plan_body, "status": 50},
     )
-    assert resp.status_code == 200, resp.text
-    assert resp.json()["status"] == 50
+    assert resp.status_code == 400, resp.text
+    # 通过发起复测批次将工单推进到复测中(50)（本工单漏洞均已闭环时先补一条未闭环漏洞）
+    vul_resp = await client.post(
+        "/api/v1/vulns", headers=auth2,
+        json={"title": "批次推进复测中漏洞", "testing_plan_id": plan_id},
+    )
+    assert vul_resp.status_code == 200, vul_resp.text
+    batch_resp = await client.post(
+        f"/api/v1/testing-plans/{plan_id}/retest-batches", headers=auth2, json={},
+    )
+    assert batch_resp.status_code == 200, batch_resp.text
     resp = await client.post(f"/api/v1/testing-plans/{plan_id}/quit", headers=auth2)
     assert "plan_tester" not in [u["username"] for u in resp.json()["testers"]]
     # 退出认领后修改状态（60 为合法目标但无认领权限）回到 403

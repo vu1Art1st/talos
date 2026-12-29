@@ -202,7 +202,7 @@
           <span>{{ fmtSlaRemaining(row.sla_remaining_hours) }}</span>
         </div>
         <div class="mobile-record-actions">
-          <el-button v-if="row.can_edit" link type="primary" @click.stop="router.push(`/vulns/${row.id}/edit`)">编辑</el-button>
+          <el-button v-if="row.can_edit" link type="primary" @click.stop="openEditVuln(row)">编辑</el-button>
           <el-popconfirm v-if="canDeleteVuln(row)" title="确认删除该漏洞？删除后不可恢复" width="220" @confirm="removeVuln(row)">
             <template #reference>
               <el-button link type="danger" @click.stop>删除</el-button>
@@ -276,7 +276,7 @@
                 <el-button size="small" type="primary" link disabled>编辑</el-button>
               </span>
             </el-tooltip>
-            <el-button v-else size="small" type="primary" link @click.stop="router.push(`/vulns/${row.id}/edit`)">
+            <el-button v-else size="small" type="primary" link @click.stop="openEditVuln(row)">
               编辑
             </el-button>
             <el-popconfirm v-if="canDeleteVuln(row)" title="确认删除该漏洞？删除后不可恢复" width="220"
@@ -297,6 +297,7 @@
                       @page-change="load" @size-change="onSizeChange" />
       </div>
     </el-card>
+    <VulnFormDialog v-model:visible="editDialogVisible" :edit-id="editingVulnId" @saved="onEditSaved" />
   </div>
 </template>
 
@@ -306,6 +307,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import client from '../api/client'
 import FilterToolbar from '../components/FilterToolbar.vue'
+import VulnFormDialog from '../components/VulnFormDialog.vue'
 import StatCard from '../components/StatCard.vue'
 import TlPagination from '../components/TlPagination.vue'
 import { useAssetSelect } from '../composables/useAssetSelect'
@@ -319,7 +321,7 @@ import {
   STAT_CARD_COLORS, statusDotStyle, statusLabel,
 } from '../utils/colors'
 import { fmtDateTime, fmtSlaRemaining } from '../utils/format'
-import type { QueryParams, Vuln, VulnPivotRow, VulnStats } from '../types'
+import type { QueryParams, Vuln, VulnForm, VulnPivotRow, VulnStats } from '../types'
 
 const auth = useAuthStore()
 const router = useRouter()
@@ -522,6 +524,19 @@ async function removeVuln(row: Vuln) {
   const remainPages = Math.max(1, Math.ceil((total.value - 1) / size.value))
   await reload()
   await load(Math.min(page.value, remainPages))
+}
+
+const editDialogVisible = ref(false)
+const editingVulnId = ref<number | null>(null)
+
+function openEditVuln(row: Vuln) {
+  editingVulnId.value = row.id
+  editDialogVisible.value = true
+}
+
+async function onEditSaved(_vulns: VulnForm[]) {
+  editDialogVisible.value = false
+  await reload()
 }
 
 onMounted(async () => {

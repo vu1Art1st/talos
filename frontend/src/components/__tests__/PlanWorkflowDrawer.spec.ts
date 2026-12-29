@@ -277,4 +277,32 @@ describe('PlanWorkflowDrawer 工单流程抽屉', () => {
     expect(panel.props('embedded')).toBe(true)
     wrapper.unmount()
   })
+  it('历史轮次报告显示分叉入口并标注轮次与冻结状态', async () => {
+    getMock.mockImplementation(async (url: string) => {
+      if (url === '/testing-plans/1') {
+        return {
+          data: {
+            ...planFixture(),
+            status: 65,
+            reports: [
+              { id: 100, title: '初测报告', is_retest: false, retest_state: 'done', all_closed: false },
+              { id: 101, title: '第1轮复测报告', is_retest: true, retest_state: 'done', all_closed: false, snapshot_frozen: true, round_id: 1 },
+            ],
+            retest_rounds: [
+              { id: 1, round_no: 1, report_id: 101, src_report_id: 100, done_time: '2026-12-01', is_branch: false },
+              { id: 2, round_no: 2, report_id: 102, src_report_id: 101, done_time: '2026-12-03', is_branch: false },
+            ],
+          },
+        }
+      }
+      if (url === '/testing-plans/1/vuln-order') return { data: {} }
+      return { data: { items: [], total: 0 } }
+    })
+    const wrapper = mountDrawer()
+    await flushPromises()
+    expect(wrapper.text()).toContain('第 1 轮')
+    expect(wrapper.text()).toContain('快照已冻结')
+    expect(wrapper.text()).toContain('从本轮分叉复测')
+    wrapper.unmount()
+  })
 })

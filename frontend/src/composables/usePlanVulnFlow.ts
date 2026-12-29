@@ -4,6 +4,15 @@ import { ElMessage } from 'element-plus'
 import client from '../api/client'
 import type { Vuln, VulnTransition } from '../types'
 
+/** 工单「复测未通过」时隐藏单漏洞直接进入复测中的入口，统一由报告级「发起复测」开新轮。 */
+export function visibleVulnTransitions(
+  transitions: VulnTransition[],
+  _planStatus?: number,
+): VulnTransition[] {
+  // 严格批次化：55（进入复测）只能走批次发起，60（已修复）只能提交本轮复测结论
+  return transitions.filter((item) => item.status !== 55 && item.status !== 60)
+}
+
 /**
  * 工单内单个漏洞的状态流转（审计 E-1 从 PlanWorkflowDrawer.vue 抽出）。
  *

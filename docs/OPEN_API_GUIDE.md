@@ -15,7 +15,7 @@
 | 可访问端点 | **漏洞与态势**：`GET /open/vulns`、`GET /open/stats`；**远程漏洞推送**：`POST /open/testing-plans/{id}/vulns`、`POST /open/testing-plans/{id}/images`；**工单（读写）**：`/open/testing-plans`、`/open/nonpen-plans`；**管理只读**：`GET /open/sla-config`、`GET /open/notify-deliveries` |
 | 认证方式 | 仅个人访问令牌（`tlp_` 前缀），JWT 会话令牌**不接受** |
 | 令牌 scope | `read`（只读）/ `plan_write`（工单读写）/ `vuln_write`（远程漏洞与图片推送）/ `admin_read`（只读 + SLA 配置与投递记录）/ `full`（全部能力，默认，存量令牌迁移值）。scope 不足返回 **403**（见 §3.4） |
-| 读权限 | 令牌代表**创建者身份**，但查询接口不做 RBAC 校验、不过滤数据归属，可读取全量漏洞 / 态势 / 工单 |
+| 读权限 | 令牌代表**创建者身份**。只读 scope 通过认证后即可查询，但查询结果**仍受令牌所属角色 `data_scope`（全部 / 本部门 / 本人）过滤**，与站内列表的数据范围一致；并非跨角色全量可见 |
 | 写权限 | 工单创建/更新要求 `plan_write` + `special:manage`；远程漏洞与图片推送要求 `vuln_write` + `vuln:submit`，且令牌账号必须是目标工单认领者。**删除、报告写入与远程更新漏洞不支持** |
 | 幂等 | 写接口支持 `Idempotency-Key` 请求头：同键重放返回首次结果，同键不同内容 **409**（见 §6.3） |
 | 站内接口 | **不可用**。`GET /api/v1/vulns`、`/api/v1/testing-plans` 等站内端点只认 JWT，携带 PAT 访问返回 401 |
@@ -371,16 +371,18 @@ GET /api/v1/open/stats
 |---|---|
 | 10 未测试 | 20 初测中、70 测试通过 |
 | 20 初测中 | 30 初测完成、70 测试通过 |
-| 30 初测完成 | 40 提请复测、50 复测中 |
-| 40 提请复测 | 50 复测中 |
-| 50 复测中 | 60 复测完成、65 复测未通过 |
-| 60 复测完成 | 50 复测中 |
-| 65 复测未通过 | 50 复测中 |
+| 30 初测完成 | 40 提请复测（进入 50 复测中须走界面「发起复测」批次，见下方说明） |
+| 40 提请复测 | 不可经 PUT 直接进入 50 |
+| 50 复测中 | 60 复测完成、65 复测未通过（注意：有进行中批次时需先通过批次结论闭环漏洞，不建议手动改 60/65） |
+| 60 复测完成 | 不可经 PUT 直接进入 50 |
+| 65 复测未通过 | 不可经 PUT 直接进入 50（须由已认领成员在界面点击「发起复测」开启下一轮） |
 | 70 测试通过 | 20 初测中 |
 
 > `20 初测中 → 10 未测试` 不是常规流转，而是管理员安全纠错：仅权限含 `*` 的管理员，且工单无测试人员、无关联漏洞、报告或复测轮次时可执行。
 >
 > 站内编辑页还提供需输入 `我确认修改` 的强制纠错入口；开放 API 不提供强制绕过状态机的能力。
+
+> **复测批次限制（2026-12-29 起）**：复测已严格批次化，工单进入 50 复测中 只能由批次服务开启（写入本轮目标集合与轮次），因此 PUT /open/testing-plans/{id} 将 status 改为 50 会返回 **400**「请通过『发起复测』开启新的复测批次」。外部自动化如收到整改完成通知，应将状态变更交由测试人员在工单流程抽屉点击「发起复测」，或先在 Word 复测报告导入流程中闭环。
 
 ### 6.3 创建工单（POST）
 
@@ -458,7 +460,7 @@ curl -sS -X POST "$TALOS_BASE/open/testing-plans" \
 }
 ```
 
-`testers[]` 为测试人员摘要（`id` / `username` / `realname`），`vuls[]` 为关联漏洞摘要（`id` / `title` / `level` / `status` / `layer`），`reports[]` 为关联报告摘要（`id` / `title` / `status` / `actual_mandays` / `create_time`），`retest_rounds[]` 为复测轮次（`round_no` / `start_time` / `done_time` / `source`）。
+`testers[]` 为测试人员摘要（`id` / `username` / `realname`），`vuls[]` 为关联漏洞摘要（`id` / `title` / `level` / `status` / `layer`），`reports[]` 为关联报告摘要（`id` / `title` / `status` / `actual_mandays` / `create_time`），`retest_rounds[]` 为复测轮次（`round_no` / `start_time` / `done_time` / `source` / `src_report_id` / `report_id` / `is_branch` 是否为分叉轮次）。已结束轮次对应的复测报告状态以冻结快照为准，不随最新轮次变化。
 
 **幂等（`Idempotency-Key`，P1-6）**
 

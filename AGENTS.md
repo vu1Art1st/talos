@@ -26,7 +26,7 @@ uv venv .venv --python 3.14                 # 创建/重建本地 venv（容器�
 uv pip install --python .venv/Scripts/python.exe -r requirements-dev.txt   # 安装/同步依赖
 # 后端测试统一入口（推荐）：脚本已固化「关闭受管终端删除守卫 + 每次运行唯一 basetemp + 进程独占测试 schema」
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1   # Windows（加 -Workers 4 并行）
-bash scripts/test.sh                                            # WSL / Linux / macOS（加 --workers 4 并行）
+bash scripts/test.sh                                            # Linux / macOS（加 --workers 4 并行）
 # 直接 .venv/Scripts/python -m pytest 仅限「非受管终端且确认无并发测试」时使用，见 docs/LOCAL_DEV_SETUP.md §四
 .venv/Scripts/python -m uvicorn app.main:app --reload --port 27015
 .venv/Scripts/python -m ruff check app scripts alembic tests   # 静态检查（配置 backend/ruff.toml）
@@ -35,7 +35,7 @@ bash scripts/test.sh                                            # WSL / Linux / 
 
 # 端到端测试（仓库根工具包：Playwright + 系统 Chrome；自动起独立 E2E 栈，见 docs/SCRIPTS.md §2.14）
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\e2e.ps1     # Windows（-Headed 带界面 / -Keep 保留栈）
-bash scripts/e2e.sh                                                 # WSL / Linux / macOS
+bash scripts/e2e.sh                                                 # Linux / macOS
 
 # 本地垃圾清理（只清可再生：__pycache__ / 工具缓存 / frontend/dist / 测试残留；硬白名单守卫数据目录）
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\clean.ps1            # 预演（加 -Apply 执行）
@@ -102,6 +102,12 @@ docs/              # DESIGN_SYSTEM / DEPLOY / RELEASE / ROADMAP
 - **渗透测试的时间口径（2026-09-19，改动必读）**：列表 / 统计 / 结论 / 导出共用的「时间范围」是**统计周期**，命中口径 = 初测完成 ∪ 复测发起 ∪ 复测完成 ∪ 复测报告生成 任一落入区间，唯一实现位置是 `plan_query._period_condition`（参数名沿用历史的 `first_test_from` / `first_test_to`）。**根因**：`testing_plans.retest_done_time` 与轮次 `done_time` 只在工单**全部漏洞闭环**时才写入（`vul_service.sync_plan_retest_state`，回退时还会清空），只看完成点必然漏掉「周期内发起但尚未闭环」的复测。新增任何含时间的筛选/统计前先复用该口径，**不得退化回单列过滤**。
 - **DateTime 列禁止与日期字符串比较（2026-09-19 线上 500 事故，硬性）**：`func.date(col) >= '2026-09-14'` 会把日期串绑成 `VARCHAR`，PostgreSQL 无 `date >= character varying` 算子，asyncpg 抛 `UndefinedFunctionError` → 500。凡按「天」过滤 DateTime 列，一律用 `plan_query._datetime_date_range`（或同构的 `[当日 00:00, 次日 00:00)` 半开区间），既类型正确又不在列上套函数（可用索引）。守卫：`tests/test_plan_query.py::test_period_condition_uses_datetime_binds`（PostgreSQL 方言编译 + 绑定类型断言）。**推论**：即便测试库已是 PostgreSQL（2026-09-21），接口级用例也只在「恰好走到该分支且数据非空」时才暴露此类类型/绑定差异，方言级静态断言仍需保留。
 - **复测标题 / 复测状态判定（唯一口径）**：标题是否含「复测」用 `plan_service.RETEST_TITLE_MARK`（Python 判定 `is_retest_report_title` 与 SQL `ilike` 共用同一常量）；报告维度三态 `none/ongoing/done` 由 `plan_service.retest_state_of` 单一函数产出（`PlanReportBrief` 与报告管理列表同口径），**禁止在前端或路由里另行推演**。报告 ←→ 复测轮次的结构化关联用 `TestingPlanRetestRound.src_report_id`（发起本轮的源报告）：**写入侧**三个入口都要落它 —— 「发起复测」（`api/v1/reports.py::retest_report` 直接传）、「报告导入复测」（`import_service` 入库收尾用 `plan_service.infer_src_report_id` 推断后补写；「手动流转至复测中」无源报告，按设计留空）；**读取侧** `plan_service.retest_triggered_report_ids` 是 `triggered` 的唯一定义处 —— 权威直连 **∪** 无源轮次按「本轮复测报告章节漏洞 ∩ 本报告章节漏洞」代偿（2026-09-22 事故：判据原先只有权威直连，而导入/存量轮次全无源报告 → 所有初测报告恒为「未发起复测」）。存量数据由 `scripts/backfill_retest_src_report.py` 回填（两条口径：source 文本、章节漏洞交集），升级流程自动执行且**失败会显式告警**。
+- **复测严格批次化与结论撤销（2026-12-29 收口，新代码强制）**：进入「复测中(55)」只能由批次动作发起，唯一业务实现是 `services/retest_batch_service.py`（发起 `start_retest_batch`、提交结论 `submit_conclusion`、撤销结论 `revoke_conclusion`、作废空轮 `void_current_batch`）；单漏洞 `transition` 与 `PUT /vulns/{id}` 禁止把状态改为 55 或直接写 `retest_html`（`/fields` 与 `/{id}/status` 已下线）。同一工单最多一个进行中轮次（数据库部分唯一索引 `uq_retest_round_active_plan` 兜底，`round.target_vul_ids` 记录本轮目标集合，**只含未闭环漏洞**；生成的复测报告必须完整保留源报告全部章节，已修复/已忽略漏洞保留章节但保持原状态、不阻塞本轮闭环判定，禁止把 `target_vul_ids` 误用作报告章节过滤条件）。复测结论必须落在 `VulRetestRecord(round_id, conclusion)` 并绑定 `round_id`；误点修复或整单误闭环时走显式「撤销本次复测结论」（软撤销记录、填原因、写 `vuln_retest_revoke` 审计日志、退回 55 并重开未开启下一轮的轮次），禁止直接改删带结论的记录。前端统一复用 `VulnRetestPanel` + `RetestConclusionDialog` + `StartRetestDialog` + `VulnFormDialog`，在工单抽屉、报告编辑器、漏洞详情/列表内**就地完成**，按钮显隐以服务端下发的 `can_retest` / `retest_action` 为准。
+- **报告时间点快照与分叉复测（2026-12-30 收口，新代码强制）**：报告展示/导出状态的**唯一口径**是 `services/report_snapshot.py::build_report_vuln_view` 与 `report_meta.collect_snapshot_vulns_for_export`（`/reports/{id}/vuln-states`、Word 导出、导出前检查均走此口径，禁止前端或路由自行回退读实时状态）：
+  - **初测报告**（`not is_retest_report_title(title)`）：页面与导出快照恒为 `status=10 未修复`、`is_retest=False`、无复测详情、正文 `测试状态：初测`，即便漏洞实时已修复也不变；初测报告编辑器不渲染实时复测操作面板。
+  - **第 N 轮复测报告**：轮次未结束（`done_time IS NULL`）显示本轮当前进度（`snapshot_frozen=False`）；轮次结束打 `done_time` 即写入 `report.retest_vul_snapshot` 并置 `snapshot_frozen=True` 冻结（`Report.round_id` 绑定所属轮次）。快照中复测详情只聚合 `src_report_id` 祖先链（含本轮，见 `_lineage_round_ids`）未撤销的记录，**不混入后续轮次或平行分支**；已冻结报告不可再提交/撤销结论。
+  - **分叉复测**：从非最新主线报告发起复测时，`StartRetestDialog` 调 `GET /testing-plans/{id}/reports/{src_id}/retest-baseline-candidates` 展示「源报告基准状态 vs 当前实时状态」对照，默认勾选基准未闭环项；新轮次取递增 `round_no`、`is_branch=True`、`src_report_id` 指向源报告并生成新复测报告，**绝不修改源报告快照**；工单与漏洞实时状态只反映最新分支头。已有进行中轮次时一律 409。
+  - **删除回退与改回未修复**：删除绑定了轮次的复测报告走 `rollback_round_for_deleted_report`（有下游分支子报告 400 拒绝），删除该轮结论并按 `prev_status_map` 回退状态、调 `reconcile_active_round`；无进行中轮次且工单有复测历史仍有未闭环漏洞时工单进 `65 复测未通过`（不再回 30）。漏洞显式改回 `10 未修复` 走 `reopen_to_unfixed` 撤销其未撤销结论并重建 `retest_html`。前端路由容器 `MainLayout` 以 `r.fullPath` 为 key，`ReportEditor`/`VulnDetail` 监听 `route.params.id` 重新加载，防跨 ID 页面残留旧状态。
 - 用户输入的富文本入库前必须过 `app/core/sanitize.py` 消毒（schemas 中用 `HtmlStr` 类型别名）。
 - **附件/文件路径必须经 `app/core/storage.py`（2026-09-19 安全整改，新代码强制）**：写入侧 `require_attachment_path(rel, subdir=...)`（白名单 `uploads/<子目录>/<32 位十六进制>.<扩展名>`，非法即 400），读取/删除侧 `resolve_storage_path(rel)`（拒绝绝对路径/盘符/`..`/符号链接越界/不存在，统一 404）。**禁止 `settings.storage_path / <请求体或数据库字段>` 裸拼接**——该形态曾导致任意文件读取与删除（审计 TALOS-2026-001/002）。守卫：`tests/test_source_guard.py`。注意：写入校验放在路由层而非 pydantic 字段类型上，避免 Out 模型继承后对存量脏数据在序列化时判非法（列表/详情 500）。
 - **服务端出站请求必须经 `app/core/outbound.py::assert_public_url()`（2026-09-19，新代码强制）**：目标来自用户输入时（现为通知渠道 webhook）在写入与发送前各校验一次，拒绝回环/私网/链路本地/共享地址/保留段，且不跟随重定向；内网中继用 `VP_NOTIFY_HOST_ALLOWLIST` 显式放行。`app/` 内**禁止直接 `urlopen` / `requests.*`**（守卫同上）。报告导出只内嵌 storage 内已本地化图片，**不再抓取远程图片**（TALOS-2026-004）。
@@ -184,10 +190,10 @@ docs/              # DESIGN_SYSTEM / DEPLOY / RELEASE / ROADMAP
 
 **验收口径（改动涉及运行时必做）**：
 
-- **后端**：`ruff` + `vulture` 全绿 + **全量 pytest**（基线 **427 passed / 1 skipped**，测试库为 PostgreSQL；统一入口 `scripts/test.ps1` / `scripts/test.sh`，提速加 `-Workers 4` / `--workers 4`）+ **前后端契约检查**（`python -m scripts.check_api_contract`，不连库；「前端声明但 API 不返回」即失败）。
-- **前端**：`pnpm typecheck`（**0 错误**）+ `pnpm test`（基线 **56 files / 317 passed**）+ `pnpm run build`。
-- **端到端（E2E）**（涉及前端交互或前后端联调时）：`pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\e2e.ps1`（或 `bash scripts/e2e.sh`）—— 自动起**独立 E2E 栈**（`vulnplatform_e2e` 库 + api 27016 + 前端 27017 + 独立 storage），跑 3 条黄金链路（登录 / 新建漏洞含影响URL 批量粘贴 / 报告编辑器渲染），每条都断言**控制台 0 error**。只有 3 条是**刻意**的：广度仍由分级浏览器冒烟负责，E2E 的维护成本与抖动风险不允许铺页面（取舍见 `playwright.config.ts`）。
-- **运行时改动必须在 WSL-Kali 重建镜像**后验证：`docker compose build api worker frontend && docker compose up -d` —— 容器源码为**镜像内置**，不重建则改动不生效（导入解析与报告导出跑在 worker，务必与 api 一并重建）。
+- **后端**：`ruff` + `vulture` 全绿 + **全量 pytest**（基线 **470 passed / 1 skipped**，测试库为 PostgreSQL；统一入口 `scripts/test.ps1` / `scripts/test.sh`，提速加 `-Workers 4` / `--workers 4`）+ **前后端契约检查**（`python -m scripts.check_api_contract`，不连库；「前端声明但 API 不返回」即失败）。
+- **前端**：`pnpm typecheck`（**0 错误**）+ `pnpm test`（基线 **58 files / 326 passed**）+ `pnpm run build`。
+- **端到端（E2E）**（涉及前端交互或前后端联调时）：`pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\e2e.ps1`（Linux/macOS 下用 `bash scripts/e2e.sh`）—— 自动起**独立 E2E 栈**（`vulnplatform_e2e` 库 + api 27016 + 前端 27017 + 独立 storage），跑 3 条黄金链路（登录 / 新建漏洞含影响URL 批量粘贴 / 报告编辑器渲染），每条都断言**控制台 0 error**。只有 3 条是**刻意**的：广度仍由分级浏览器冒烟负责，E2E 的维护成本与抖动风险不允许铺页面（取舍见 `playwright.config.ts`）。
+- **容器部署验证（涉及部署到容器环境时）**：本地开发主环境为 Windows 原生 + DBngin（不使用 WSL-Kali），日常验证走本机 dev 栈与 E2E 独立栈；发布到 Docker 部署服务器（Linux）时必须重建镜像并重启：`docker compose build api worker frontend && docker compose up -d` —— 容器源码为**镜像内置**，不重建则改动不生效（导入解析与报告导出跑在 worker，务必与 api 一并重建）。
 - **接口探针**：`cd backend && .venv/Scripts/python -m scripts.probe_api --base-url <地址>`（**已固化为脚本，不再手写临时脚本**；22 个关键接口清单见脚本 `ENDPOINTS`，**全部 200 视为通过**，任一失败退出码 1 并打印明细）。地址：本地开发 `http://127.0.0.1:27015`、容器经前端反代 `http://127.0.0.1:27012`、容器内直连 `http://127.0.0.1:8000`。登录必须用 **form 表单**而非 JSON（`POST /api/v1/auth/login`）；本地 dev 库账号 `admin/admin123`，容器账号以实际种子库为准（本机容器实测 `admin1/admin123`），用 `--username/--password` 覆盖。
 - **浏览器冒烟**（前端改动）：Chrome DevTools 逐页检查**控制台 0 错误/警告** + 关键 DOM（表格行、抽屉步骤条等）渲染；**默认不执行写操作**，避免污染共享数据。**按影响面分级执行**（2026-09-22 起，避免每次改动都跑满 12 页）：
   - **发布前（广度）**：12 组页面 —— `/dashboard`、`/testing-plans`（含流程抽屉 6 步）、`/nonpen-plans`、`/vulns`、`/reports`、`/knowledge`、`/assets` + `/assets/groups`、`/users`、`/roles`、`/tokens`、`/notify-channels`、`/audit`（建议同时覆盖专项三域的 `/remote-testings`、`/spring-actions`）。判据：控制台 0 错误/警告 + 表格/抽屉有真实数据渲染 + 该页 XHR 全 200；
@@ -210,7 +216,7 @@ docs/              # DESIGN_SYSTEM / DEPLOY / RELEASE / ROADMAP
 
 ## 文档治理
 
-- `docs/` 只保留**长期有效**的文档：`DESIGN_SYSTEM.md`（UI 视觉与交互规范）、`DEPLOY.md`（部署/备份/回滚/排障）、`LOCAL_DEV_SETUP.md`（本地开发环境搭建与排障，含 DBngin 操作与测试口径）、`RELEASE.md`（发布史，唯一真相源）、`ROADMAP.md`（未来计划）、`SCRIPTS.md`（脚本清单）、`OPEN_API_GUIDE.md`、`USER_GUIDE.md`，以及**尚未闭环**的专项报告。
+- `docs/` 只保留**长期有效**的文档：`DESIGN_SYSTEM.md`（UI 视觉与交互规范）、`DEPLOY.md`（部署/备份/回滚/排障）、`LOCAL_DEV_SETUP.md`（本地开发环境搭建与排障，含 DBngin 操作与测试口径）、`RELEASE.md`（发布史，唯一真相源）、`ROADMAP.md`（未来计划）、`SCRIPTS.md`（脚本清单）、`OPEN_API_GUIDE.md`、`USER_GUIDE.md`，以及长期字典参考 `VULN_TYPE_TAXONOMY.md` 和**尚未闭环**的专项报告。
 - **任务型文档**（审计报告、事故复盘、单次排查报告、批次执行记录）在满足以下三条后**删除**，删除前先归并内容：
   1. **任务闭环** —— 验收项全部打勾，或未打勾项已明确转为待办；
   2. **有价值结论已归并** —— 规范/阈值/坑 → 本文件；运维与排障操作 → `DEPLOY.md`；脚本用途 → `SCRIPTS.md`；跨会话事实 → `.codebuddy/memory/`；

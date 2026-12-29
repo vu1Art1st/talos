@@ -74,9 +74,9 @@ async def test_asset_and_vuln_lifecycle(client: AsyncClient, auth: dict):
     resp = await client.delete(f"/api/v1/assets/{asset_id}", headers=auth)
     assert resp.status_code == 400
 
-    # 未修复可流转到：已忽略/暂不处理/修复中/复测中（复测中为修复状态冗余兜底路径）
+    # 未修复可流转到：已忽略/暂不处理/修复中（复测中只走批次发起）
     resp = await client.get(f"/api/v1/vulns/{vul_id}/transitions", headers=auth)
-    assert {t["status"] for t in resp.json()} == {20, 35, 50, 55}
+    assert {t["status"] for t in resp.json()} == {20, 35, 50}
 
     # 10 -> 50 进入修复中，打 notice_time
     resp = await client.post(
@@ -94,21 +94,13 @@ async def test_asset_and_vuln_lifecycle(client: AsyncClient, auth: dict):
     )
     assert resp.status_code == 400
 
-    # 50 -> 55 复测中 -> 60 已修复（终态，须携带复测内容）
+    # 严格批次化：单漏洞禁止直接进入 55，必须经过工单/报告批次发起
     resp = await client.post(
         f"/api/v1/vulns/{vul_id}/transition", headers=auth, json={"status": 55},
     )
-    assert resp.status_code == 200
-    assert resp.json()["is_retest"] is True
-    resp = await client.post(
-        f"/api/v1/vulns/{vul_id}/transition", headers=auth,
-        json={"status": 60, "comment": "复测通过", "retest_html": "<p>复测通过</p>"},
-    )
-    assert resp.status_code == 200
-    assert resp.json()["fix_time"] is not None
-    # 已修复为可回退状态：可重新打开为未修复(10)或直接重新复测(55)
+    assert resp.status_code == 400
     resp = await client.get(f"/api/v1/vulns/{vul_id}/transitions", headers=auth)
-    assert {t["status"] for t in resp.json()} == {10, 55}
+    assert {t["status"] for t in resp.json()} == {20, 35}
 
     # 日志包含创建与状态流转；展示名优先用户姓名（admin 姓名为「管理员」）
     resp = await client.get(f"/api/v1/vulns/{vul_id}/logs", headers=auth)
@@ -504,7 +496,7 @@ async def test_plan_vuln_edit_permissions_follow_claimant(client: AsyncClient, a
         assert resp.status_code == 403, resp.text
         resp = await client.post(
             f"/api/v1/vulns/{vul_id}/retests", headers=headers,
-            json={"content_html": "<p>无权限复测</p>"},
+        json={"content_html": "<p>无权限复测</p>", "status": 60},
         )
         assert resp.status_code == 403, resp.text
 
@@ -515,15 +507,16 @@ async def test_plan_vuln_edit_permissions_follow_claimant(client: AsyncClient, a
     )
     assert resp.status_code == 200, resp.text
     assert resp.json()["can_edit"] is True
+    # 认领者可执行非批次流转（暂不处理）；进入复测须走批次
     resp = await client.post(
-        f"/api/v1/vulns/{vul_id}/transition", headers=claimer, json={"status": 55},
+        f"/api/v1/vulns/{vul_id}/transition", headers=claimer, json={"status": 35},
     )
     assert resp.status_code == 200, resp.text
     resp = await client.post(
         f"/api/v1/vulns/{vul_id}/retests", headers=claimer,
-        json={"content_html": "<p>认领者复测</p>"},
+        json={"content_html": "<p>认领者复测</p>", "status": 50},
     )
-    assert resp.status_code == 200, resp.text
+    assert resp.status_code == 400  # 未处于复测批次中不能提交复测结论
 
     resp = await client.delete(f"/api/v1/vulns/{vul_id}", headers=auth)
     assert resp.status_code == 200, resp.text

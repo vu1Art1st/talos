@@ -1,254 +1,191 @@
 <template>
-  <div>
-    <!-- 无记录但漏洞存在历史复测内容（报告「复测处理」直接写入 retest_html）时只读展示 -->
-    <el-card v-if="!records.length && fallbackHtml" shadow="never" class="mb-4">
-      <template #header>
-        <div class="flex items-center gap-2">
-          <span class="font-medium">复测详情</span>
-          <span class="text-xs text-gray-400">历史复测内容（来自报告复测处理）</span>
-        </div>
-      </template>
-      <div class="text-sm prose max-w-none" v-html="safeHtml(fallbackHtml)" />
-    </el-card>
+  <div v-loading="loading" class="space-y-3">
+    <!-- 历史无结构化记录的复测 HTML 回退展示 -->
+    <div v-if="!records.length && fallbackHtml" class="rounded border border-[var(--tl-border)] p-3">
+      <div class="mb-1 text-xs text-gray-500">历史复测内容</div>
+      <div class="rich-content text-sm" v-html="safeHtml(fallbackHtml)" />
+    </div>
 
-    <el-empty v-if="!records.length && !fallbackHtml"
-              :description="canEdit ? '暂无复测记录，点击下方按钮新增' : '暂无复测记录'" :image-size="80" />
+    <el-empty v-if="!records.length && !fallbackHtml" description="暂无复测记录" :image-size="60" />
 
-    <el-card v-for="(rec, i) in records" :key="rec.id" shadow="never" class="mb-4">
-      <template #header>
-        <div class="flex items-center gap-2">
-          <el-input
-            v-if="editingTitleId === rec.id"
-            v-model="titleDraft"
-            size="small"
-            class="!w-64"
-            placeholder="复测记录标题（留空则按创建日期自动生成）"
-            maxlength="255"
-            @keyup.enter="confirmEditTitle(rec)"
-            @blur="cancelEditTitle"
-          />
-          <div v-else class="flex items-center gap-2" :class="{ 'cursor-pointer group': canEdit }"
-               @click="canEdit && startEditTitle(rec)">
-            <span class="font-medium">{{ titles[i] }}</span>
-            <el-icon v-if="canEdit" class="text-gray-300 group-hover:text-primary" :size="13"><EditPen /></el-icon>
-          </div>
-          <span class="text-xs text-gray-400">{{ rec.username }}（{{ fmtDateTime(rec.create_time) }}）</span>
-          <div class="flex-1" />
-          <el-button v-if="canEdit" size="small" type="primary" :loading="savingId === rec.id" @click="saveRecord(rec)">
-            保存
-          </el-button>
-          <el-popconfirm v-if="canEdit" title="确认删除该复测记录？" @confirm="removeRecord(rec)">
-            <template #reference>
-              <el-button size="small" type="danger" plain>删除</el-button>
-            </template>
-          </el-popconfirm>
-        </div>
-      </template>
-      <div class="text-sm font-medium text-gray-600 mb-2">漏洞修复</div>
-      <div v-if="!canEdit" class="rich-content text-sm" v-html="safeHtml(rec.content_html)" />
-      <RichEditor v-else v-model="rec.content_html"
-                  @update:json="(j: unknown) => (rec.content_json = j)" />
-    </el-card>
+    <div v-for="rec in records" :key="rec.id"
+         class="rounded border border-[var(--tl-border)] p-3" :class="{ 'opacity-70': rec.revoked_at }">
+      <div class="flex items-center gap-2 flex-wrap">
+        <span class="font-medium text-sm" :class="{ 'line-through': rec.revoked_at }">{{ titleOf(rec) }}</span>
+        <span v-if="rec.conclusion" class="tl-tag" :style="rec.conclusion === 'fixed' ? fixedStyle : unfixedStyle">
+          {{ rec.conclusion === 'fixed' ? '已修复' : '复测未通过' }}
+        </span>
+        <span v-if="rec.revoked_at" class="tl-tag" :style="revokedStyle">已撤销</span>
+        <span class="text-xs text-gray-400">{{ rec.username }}（{{ fmtDateTime(rec.create_time) }}）</span>
+        <div class="flex-1" />
+        <el-button
+          v-if="!readonly && canRevokeRecord(rec)" size="small" type="warning" plain
+          @click="openRevoke(rec)"
+        >撤销结论</el-button>
+        <el-popconfirm v-if="!readonly && canEditPlainNote(rec)" title="确认删除该历史复测备注？" @confirm="removeRecord(rec)">
+          <template #reference><el-button size="small" type="danger" link>删除</el-button></template>
+        </el-popconfirm>
+      </div>
+      <div class="rich-content text-sm mt-2" :class="{ 'line-through': rec.revoked_at }"
+           v-html="safeHtml(rec.content_html)" />
+      <div v-if="rec.revoked_at" class="mt-2 text-xs text-red-600">
+        撤销原因：{{ rec.revoke_reason || '未填写' }}
+      </div>
+    </div>
 
-    <div class="flex items-center gap-2">
-      <el-button v-if="canEdit" type="primary" plain @click="addVisible = true">
-        <el-icon class="mr-1"><Plus /></el-icon>新增复测记录
-      </el-button>
-      <span v-else class="text-xs text-gray-400">仅已认领该渗透测试工单的账号可维护复测记录</span>
+    <div class="flex items-center gap-2 flex-wrap">
+      <el-button
+        v-if="!readonly && canSubmitConclusion" type="primary" :disabled="!activeRoundId"
+        @click="conclusionVisible = true"
+      >提交本轮复测结论</el-button>
+      <el-button
+        v-else-if="!readonly && activeRevokeTarget" type="warning" plain
+        @click="openRevoke(activeRevokeTarget)"
+      >撤销本次复测结论</el-button>
+      <span v-else-if="!readonly && vul && vul.testing_plan_id && vul.status === 55" class="text-xs text-gray-400">
+        复测结论须由本工单已认领且具备审核权限的成员提交
+      </span>
       <slot name="actions" />
     </div>
 
+    <RetestConclusionDialog
+      v-model:visible="conclusionVisible" :vul-id="vulId" :round-id="activeRoundId"
+      @submitted="onConclusionDone"
+    />
     <el-dialog
-             :close-on-click-modal="false" v-model="addVisible" title="新增复测记录" width="640px" append-to-body>
-      <el-form ref="addFormRef" :model="addForm" :rules="addRules">
-        <div class="mb-3">
-          <div class="text-sm font-medium text-gray-600 mb-2">复测标题 <span class="text-xs text-gray-400">（选填，留空按创建日期自动生成）</span></div>
-          <el-input v-model="addForm.title" placeholder="如：复测记录250815" maxlength="255" clearable />
-        </div>
-        <div class="text-sm font-medium text-gray-600 mb-2">漏洞修复详情</div>
-        <RichEditor v-model="addForm.content_html"
-                    @update:json="(j: unknown) => (addForm.content_json = j)" />
-        <el-form-item prop="status" class="mt-3">
-          <div class="w-full">
-            <div class="text-sm font-medium text-gray-600 mb-2">复测结论</div>
-            <el-select v-model="addForm.status" clearable placeholder="可选：不调整漏洞状态" class="w-full">
-              <el-option label="复测未修复" :value="50" />
-              <el-option label="已修复" :value="60" />
-            </el-select>
-            <div class="text-xs text-gray-400 mt-1">
-              选择结论将同步调整漏洞状态（须处于复测中，且必须先填写复测详情）
-            </div>
-          </div>
-        </el-form-item>
-      </el-form>
+      v-model="revokeVisible" title="撤销本次复测结论" width="480px"
+      :close-on-click-modal="false" append-to-body
+    >
+      <p class="text-sm mb-3">撤销后该漏洞将退回「复测中」，若本轮因此未闭环，轮次与工单将自动重开。原结论及撤销原因保留在记录中。</p>
+      <el-input v-model="revokeReason" type="textarea" :rows="3" maxlength="500"
+                placeholder="请填写撤销原因（必填）" />
       <template #footer>
-        <el-button @click="addVisible = false">取消</el-button>
-        <el-button type="primary" :loading="adding" @click="submitAdd">保存</el-button>
+        <el-button @click="revokeVisible = false">取消</el-button>
+        <el-button type="danger" :loading="revoking" :disabled="!revokeReason.trim()" @click="submitRevoke">确认撤销</el-button>
       </template>
     </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import type { FormInstance, FormItemRule, FormRules } from 'element-plus'
-import { EditPen, Plus } from '@element-plus/icons-vue'
 import dayjs from 'dayjs'
 import client from '../api/client'
-import RichEditor from './RichEditor.vue'
+import RetestConclusionDialog from './RetestConclusionDialog.vue'
 import { fmtDateTime } from '../utils/format'
 import { safeHtml } from '../utils/html'
+import { softStyle } from '../utils/colors'
 import type { RetestRecord, Vuln } from '../types'
 
-// 复测记录增删改面板：供漏洞编辑页、报告编辑器与测试计划流程抽屉复用。
-// 新增复测记录时可一并选择复测结论（复测未修复/已修复），保存时同步调整漏洞状态。
-const props = defineProps<{ vulId: number }>()
+// 统一复测结论面板：工单抽屉、报告编辑器、漏洞详情共用同一套提交/撤销逻辑，全部就地完成。
+const props = withDefaults(defineProps<{ vulId: number; readonly?: boolean }>(), { readonly: false })
 const emit = defineEmits<{
   (e: 'changed', count: number): void
   (e: 'status-changed', status: number): void
 }>()
 
 const records = ref<RetestRecord[]>([])
-const canEdit = ref(false)
-const adding = ref(false)
-const savingId = ref<number | null>(null)
-const addVisible = ref(false)
-// 无记录时回退展示漏洞 retest_html（报告「复测处理」写入的历史复测内容）
+const vul = ref<Vuln | null>(null)
+const loading = ref(false)
 const fallbackHtml = ref('')
-// 标题行内编辑状态：正在编辑的记录 id 与草稿值
-const editingTitleId = ref<number | null>(null)
-const titleDraft = ref('')
-const addForm = reactive<{ title: string; content_html: string; content_json: unknown; status: number | null }>({
-  title: '',
-  content_html: '',
-  content_json: null,
-  status: null,
-})
-const addFormRef = ref<FormInstance>()
+const conclusionVisible = ref(false)
+const revokeVisible = ref(false)
+const revokeReason = ref('')
+const revoking = ref(false)
+const revokeTargetId = ref<number | null>(null)
 
-// 复测结论（复测未修复/已修复）强制要求先填写复测详情
-const requireConclusionDetail: FormItemRule['validator'] = (_rule, value, callback) => {
-  if (value !== null && !(addForm.content_html || '').trim()) {
-    callback(new Error('选择复测结论前请先填写复测详情'))
-  } else {
-    callback()
-  }
-}
-const addRules: FormRules = {
-  status: [{ validator: requireConclusionDetail }],
+const fixedStyle = softStyle('jade')
+const unfixedStyle = softStyle('red')
+const revokedStyle = softStyle('sage')
+
+const activeRoundId = computed(() => vul.value?.active_round_id ?? null)
+const canSubmitConclusion = computed(() => {
+  if (!vul.value || !activeRoundId.value) return false
+  if (vul.value.retest_action) return vul.value.retest_action === 'submit'
+  return vul.value.can_retest === true || vul.value.can_edit === true && vul.value.status === 55
+})
+
+const activeRevokeTarget = computed(() => {
+  if (!activeRoundId.value || !vul.value) return null
+  if (vul.value.retest_action && vul.value.retest_action !== 'revoke') return null
+  if (!vul.value.retest_action && vul.value.retest_action !== undefined && !vul.value.can_retest) return null
+  return records.value.find((r) =>
+    r.round_id === activeRoundId.value && r.conclusion && !r.revoked_at) ?? null
+})
+
+function canRevokeRecord(rec: RetestRecord): boolean {
+  return Boolean(
+    activeRevokeTarget.value && activeRevokeTarget.value.id === rec.id,
+  )
 }
 
-// 标题优先取自定义 title；为空按创建日期生成：复测记录yymmdd，同日多条依次追加 -1、-2 后缀
-const titles = computed(() => {
-  const dayCount: Record<string, number> = {}
-  return records.value.map((r) => {
-    const custom = (r.title || '').trim()
-    if (custom) return custom
-    const key = r.create_time ? dayjs(r.create_time).format('YYMMDD') : ''
-    const n = dayCount[key] ?? 0
-    dayCount[key] = n + 1
-    return n === 0 ? `复测记录${key}` : `复测记录${key}-${n}`
-  })
-})
+function canEditPlainNote(rec: RetestRecord): boolean {
+  return !rec.conclusion && !vul.value?.testing_plan_id && vul.value?.can_edit === true
+}
+
+function titleOf(rec: RetestRecord): string {
+  if ((rec.title || '').trim()) return rec.title!.trim()
+  const sameDay = records.value.filter((r) =>
+    !r.title?.trim() && r.create_time && dayjs(r.create_time).format('YYMMDD') ===
+      (rec.create_time ? dayjs(rec.create_time).format('YYMMDD') : ''))
+  const idx = sameDay.findIndex((r) => r.id === rec.id)
+  const key = rec.create_time ? dayjs(rec.create_time).format('YYMMDD') : ''
+  return idx <= 0 ? `复测记录${key}` : `复测记录${key}-${idx}`
+}
 
 async function load() {
-  const [recordResp, vulResp] = await Promise.all([
-    client.get<RetestRecord[]>(`/vulns/${props.vulId}/retests`),
-    client.get<Vuln>(`/vulns/${props.vulId}`),
-  ])
-  records.value = recordResp.data
-  canEdit.value = vulResp.data?.can_edit === true
-  // 记录为空时回退展示漏洞 retest_html，保证报告「复测处理」填写的复测内容可见
-  fallbackHtml.value = recordResp.data.length ? '' : (vulResp.data?.retest_html || '')
+  loading.value = true
+  try {
+    const [recordResp, vulResp] = await Promise.all([
+      client.get<RetestRecord[]>(`/vulns/${props.vulId}/retests`),
+      client.get<Vuln>(`/vulns/${props.vulId}`),
+    ])
+    records.value = recordResp.data
+    vul.value = vulResp.data
+    fallbackHtml.value = recordResp.data.length ? '' : (vulResp.data?.retest_html || '')
+  } finally {
+    loading.value = false
+  }
 }
 
-// 组件实例可能被 el-table 展开行复用（切换漏洞行），监听 vulId 变化时重新加载
 watch(() => props.vulId, load, { immediate: true })
 
-// 新增复测记录：填写复测详情并可选择复测结论，一并调整漏洞状态
-async function submitAdd() {
-  const valid = await addFormRef.value?.validate().catch(() => false)
-  if (!valid) return
-  adding.value = true
-  const nextStatus = addForm.status
-  try {
-    const { data } = await client.post<RetestRecord>(`/vulns/${props.vulId}/retests`, {
-      title: addForm.title.trim() || null,
-      content_html: addForm.content_html || '',
-      content_json: addForm.content_json ?? null,
-      status: addForm.status,
-    })
-    records.value.push(data)
-    addVisible.value = false
-    addForm.title = ''
-    addForm.content_html = ''
-    addForm.content_json = null
-    addForm.status = null
-    ElMessage.success('复测记录已新增')
-    emit('changed', records.value.length)
-    if (nextStatus !== null) emit('status-changed', nextStatus)
-  } finally {
-    adding.value = false
-  }
+function onConclusionDone(rec: RetestRecord) {
+  emit('changed', records.value.length + 1)
+  emit('status-changed', rec.conclusion === 'fixed' ? 60 : 50)
+  void load()
 }
 
-// ---------- 标题行内编辑 ----------
-function startEditTitle(rec: RetestRecord) {
-  if (!canEdit.value) return
-  editingTitleId.value = rec.id
-  titleDraft.value = rec.title || ''
-}
-function cancelEditTitle() {
-  editingTitleId.value = null
-  titleDraft.value = ''
-}
-async function confirmEditTitle(rec: RetestRecord) {
-  if (editingTitleId.value !== rec.id) return
-  editingTitleId.value = null
-  // 标题有改动时才提交；回车保存标题，随后可继续编辑内容
-  if (titleDraft.value.trim() === (rec.title || '').trim()) {
-    titleDraft.value = ''
-    return
-  }
-  const newTitle = titleDraft.value.trim() || null
-  titleDraft.value = ''
-  savingId.value = rec.id
-  try {
-    const { data } = await client.put(`/vulns/${props.vulId}/retests/${rec.id}`, {
-      title: newTitle,
-      content_html: rec.content_html || '',
-      content_json: rec.content_json ?? null,
-    })
-    Object.assign(rec, data)
-    ElMessage.success('复测记录标题已更新')
-    emit('changed', records.value.length)
-  } finally {
-    savingId.value = null
-  }
+function openRevoke(rec: RetestRecord) {
+  revokeTargetId.value = rec.id
+  revokeReason.value = ''
+  revokeVisible.value = true
 }
 
-async function saveRecord(rec: RetestRecord) {
-  savingId.value = rec.id
+async function submitRevoke() {
+  if (!revokeTargetId.value || !revokeReason.value.trim()) return
+  revoking.value = true
   try {
-    const { data } = await client.put(`/vulns/${props.vulId}/retests/${rec.id}`, {
-      title: rec.title || null,
-      content_html: rec.content_html || '',
-      content_json: rec.content_json ?? null,
-    })
-    Object.assign(rec, data)
-    ElMessage.success('复测记录已保存')
+    await client.post(
+      `/vulns/${props.vulId}/retest-conclusions/${revokeTargetId.value}/revoke`,
+      { reason: revokeReason.value.trim() },
+    )
+    revokeVisible.value = false
+    ElMessage.success('已撤销本次复测结论，漏洞退回复测中')
     emit('changed', records.value.length)
+    emit('status-changed', 55)
+    await load()
   } finally {
-    savingId.value = null
+    revoking.value = false
   }
 }
 
 async function removeRecord(rec: RetestRecord) {
   await client.delete(`/vulns/${props.vulId}/retests/${rec.id}`)
-  records.value = records.value.filter((r) => r.id !== rec.id)
-  ElMessage.success('复测记录已删除')
+  ElMessage.success('复测备注已删除')
   emit('changed', records.value.length)
+  await load()
 }
 
 defineExpose({ recordCount: () => records.value.length })

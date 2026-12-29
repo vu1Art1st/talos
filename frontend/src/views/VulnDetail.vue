@@ -28,10 +28,10 @@
             </el-tooltip>
             <el-tooltip v-if="!canEdit" content="仅已认领该渗透测试工单的账号可编辑该漏洞" placement="top">
               <span>
-                <el-button :disabled="true" @click="router.push(`/vulns/${vul.id}/edit`)">编辑</el-button>
+                <el-button :disabled="true">编辑</el-button>
               </span>
             </el-tooltip>
-            <el-button v-else @click="router.push(`/vulns/${vul.id}/edit`)">编辑</el-button>
+            <el-button v-else @click="editDialogVisible = true">编辑</el-button>
           </div>
         </div>
         <el-descriptions :column="2" border class="mt-4" size="small">
@@ -80,19 +80,19 @@
     </div>
 
     <div class="space-y-4 max-h-[45vh] xl:max-h-none xl:h-full xl:min-h-0 xl:overflow-y-auto xl:w-[320px] xl:shrink-0">
-      <el-card v-if="canEdit && auth.hasPerm('vuln:audit')" shadow="never">
-        <template #header>状态流转</template>
-        <el-empty v-if="!transitions.length" description="当前状态没有可执行的流转" :image-size="80" />
-        <div v-else class="space-y-2">
-          <el-input v-model="comment" type="textarea" :rows="2" placeholder="处理意见（可选）" />
+      <el-card shadow="never">
+        <template #header>复测与流转</template>
+        <div v-if="vul.testing_plan_id" class="mb-3">
+          <VulnRetestPanel :key="vul.id" :vul-id="vul.id" @changed="load" />
+        </div>
+        <template v-if="canEdit && auth.hasPerm('vuln:audit') && nonRetestTransitions.length">
+          <el-input v-model="comment" type="textarea" :rows="2" placeholder="豁免流转说明（选填）" class="mb-2" />
           <div class="flex flex-wrap gap-2">
-            <el-button v-for="t in transitions" :key="t.status" size="small"
-                       :type="t.status === 60 ? 'success' : t.status === 50 ? 'warning' : t.status === 55 ? 'primary' : ''"
-                       @click="doTransition(t.status)">
-              {{ transitionLabel(t) }}
+            <el-button v-for="t in nonRetestTransitions" :key="t.status" size="small" plain @click="doTransition(t.status)">
+              {{ t.name }}
             </el-button>
           </div>
-        </div>
+        </template>
       </el-card>
 
       <el-card shadow="never">
@@ -106,7 +106,7 @@
       </el-card>
     </div>
   </div>
-<!-- 首屏加载占位：避免数据未到时的空白闪现 -->
+  <!-- 首屏加载占位：避免数据未到时的空白闪现 -->
   <div v-else v-loading="true" class="h-64" element-loading-text="加载中..." />
 
   <!-- P1-1 SLA 延期：记录原/新到期时间与原因，不允许无痕改期 -->
@@ -152,13 +152,16 @@
       <template #empty><el-empty description="暂无延期记录" :image-size="80" /></template>
     </el-table>
   </el-dialog>
+  <VulnFormDialog v-model:visible="editDialogVisible" :edit-id="vul?.id ?? null" @saved="onEditSaved" />
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import client from '../api/client'
+import VulnFormDialog from '../components/VulnFormDialog.vue'
+import VulnRetestPanel from '../components/VulnRetestPanel.vue'
 import { useAuthStore } from '../stores/auth'
 import {
   levelSoftStyle, slaStateMeta, slaStateSoftStyle, softStyle, STAT_CARD_COLORS,
@@ -220,14 +223,14 @@ async function submitExtend() {
 const affectedUrls = computed<string[]>(() =>
   (vul.value?.affected_url ?? '').split('\n').map((u: string) => u.trim()).filter(Boolean))
 
-// 复测中打回修复中时，按业务语义显示为「复测未通过」
-function transitionLabel(t: { status: number; name: string }) {
-  if (vul.value?.status === 55 && t.status === 50) return '复测未通过'
-  return t.name
-}
-
 // 编辑权限由服务端按工单认领关系统一派生，与列表/编辑页保持同一口径
 const canEdit = computed(() => vul.value?.can_edit === true)
+const editDialogVisible = ref(false)
+const nonRetestTransitions = computed(() => transitions.value.filter((t) => ![55, 60, 50].includes(t.status)))
+async function onEditSaved() {
+  editDialogVisible.value = false
+  await load()
+}
 
 const richSections = computed(() =>
   [
@@ -275,5 +278,11 @@ onMounted(async () => {
   meta.value = await auth.fetchMeta()
   await load()
   await loadExtensions()
+})
+
+watch(() => route.params.id, async (next, prev) => {
+  if (!next || next === prev) return
+  vul.value = null
+  await Promise.all([load(), loadExtensions()])
 })
 </script>

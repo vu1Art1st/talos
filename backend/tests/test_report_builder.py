@@ -102,32 +102,35 @@ def test_vuln_section_html_multi_url():
     assert "漏洞链接：</strong>https://a.com/1<br/>https://a.com/2" in html
 
 
-def test_summary_counts_exclude_closed_and_status_colors(tmp_path):
+def test_initial_summary_always_unfixed_and_retest_excludes_closed(tmp_path):
+    """初测报告为出具快照恒为未修复；复测报告汇总表排除已修复/已忽略并保留闭环着色。"""
     vulns = [
         {"id": 1, "title": "高危未修复", "level": 20, "vul_type": 10,
-         "status": VulStatus.UNFIXED, "is_retest": False},
+         "status": VulStatus.UNFIXED, "is_retest": False, "display_status_label": "未修复"},
         {"id": 2, "title": "高危已修复", "level": 20, "vul_type": 10,
-         "status": VulStatus.FIXED, "is_retest": False},
+         "status": VulStatus.FIXED, "is_retest": True, "display_status_label": "已修复"},
         {"id": 3, "title": "中危已忽略", "level": 30, "vul_type": 55,
-         "status": VulStatus.IGNORED, "is_retest": False},
+         "status": VulStatus.IGNORED, "is_retest": False, "display_status_label": "已忽略"},
     ]
-    doc = _build(tmp_path, vulns=vulns)
+    # 初测报告：全部显示未修复，等级统计全计入
+    doc_init = _build(tmp_path, vulns=vulns, meta={"is_retest": False})
+    para_init = [p.text.strip() for p in doc_init.paragraphs]
+    assert any(t.startswith("高危漏洞2个") for t in para_init), para_init
+    assert any(t.startswith("中危漏洞1个") for t in para_init), para_init
+    t_init = doc_init.tables[6]
+    assert all(r.cells[3].text.strip() == "未修复" for r in t_init.rows[1:])
 
-    # 统计段：已修复 / 已忽略均视为闭环，不参与等级计数
-    para_texts = [p.text.strip() for p in doc.paragraphs]
-    assert any(t.startswith("高危漏洞1个") for t in para_texts), para_texts
-    assert any(t.startswith("中危漏洞0个") for t in para_texts), para_texts
-
-    # 汇总表仍列出全部漏洞（表头 + 3 行）
-    table = doc.tables[6]
-    assert len(table.rows) == 4
-    # 已修复绿色、已忽略灰色、未修复继承模板红色
-    fixed_row = next(r for r in table.rows[1:] if r.cells[2].text.strip() == "高危已修复")
-    unfixed_row = next(r for r in table.rows[1:] if r.cells[2].text.strip() == "高危未修复")
-    ignored_row = next(r for r in table.rows[1:] if r.cells[2].text.strip() == "中危已忽略")
+    # 复测报告：只统计未闭环，已修复绿色、已忽略灰色
+    doc_ret = _build(tmp_path, vulns=vulns, meta={"is_retest": True})
+    para_ret = [p.text.strip() for p in doc_ret.paragraphs]
+    assert any(t.startswith("高危漏洞1个") for t in para_ret), para_ret
+    assert any(t.startswith("中危漏洞0个") for t in para_ret), para_ret
+    t_ret = doc_ret.tables[6]
+    fixed_row = next(r for r in t_ret.rows[1:] if r.cells[2].text.strip() == "高危已修复")
+    ignored_row = next(r for r in t_ret.rows[1:] if r.cells[2].text.strip() == "中危已忽略")
+    unfixed_row = next(r for r in t_ret.rows[1:] if r.cells[2].text.strip() == "高危未修复")
     assert FIXED_STATUS_COLOR in _cell_run_colors(fixed_row.cells[3])
     assert IGNORED_STATUS_COLOR in _cell_run_colors(ignored_row.cells[3])
-    assert IGNORED_STATUS_COLOR not in _cell_run_colors(unfixed_row.cells[3])
     assert FIXED_STATUS_COLOR not in _cell_run_colors(unfixed_row.cells[3])
 
 
@@ -201,7 +204,7 @@ def test_detail_test_state_rewritten_by_is_retest(tmp_path):
               "status": VulStatus.FIXING, "is_retest": True}]
     sections = [{"title": "复测漏洞", "vul_id": 1,
                  "content_html": "<p><strong>测试状态：</strong>初测</p>"}]
-    doc = _build(tmp_path, vulns=vulns, sections=sections)
+    doc = _build(tmp_path, vulns=vulns, sections=sections, meta={"is_retest": True})
     body = [p.text for p in doc.paragraphs]
     assert any("测试状态：复测" in t for t in body), body
     # 修复中 + 复测 = 复测未通过（标题后缀）
@@ -708,7 +711,7 @@ def test_export_retest_detail_single_and_latest(tmp_path):
             "<p><strong>复测详情：</strong></p><p>旧复测内容</p>"
         ),
     }]
-    doc = _build(tmp_path, vulns=vulns, sections=sections)
+    doc = _build(tmp_path, vulns=vulns, sections=sections, meta={"is_retest": True})
     texts = [p.text for p in doc.paragraphs]
     assert sum(1 for t in texts if "复测详情" in t) == 1, texts
     blob = "\n".join(texts)
@@ -723,7 +726,7 @@ def test_export_retest_detail_appended_when_absent(tmp_path):
         "affected_url": "", "is_retest": True, "retest_html": "<p>复测已修复</p>",
     }]
     sections = [{"title": "越权", "vul_id": 1, "content_html": "<p>正文</p>"}]
-    doc = _build(tmp_path, vulns=vulns, sections=sections)
+    doc = _build(tmp_path, vulns=vulns, sections=sections, meta={"is_retest": True})
     blob = "\n".join(p.text for p in doc.paragraphs)
     assert "复测详情" in blob
     assert "复测已修复" in blob

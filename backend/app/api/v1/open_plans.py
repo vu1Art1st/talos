@@ -6,7 +6,7 @@
 - scope（P1-6）：读接口接受全部 scope；写接口要求 `plan_write` / `full`，
   只读令牌无法写（`core/deps.require_pat_perm`）；
 - 读：复用站内筛选构造器 `plan_query.plan_conditions`，口径与站内列表一致；
-  不做数据归属过滤（PAT 可读取全量工单），与既有开放接口一致；
+  结果受令牌所属角色 data_scope（全部 / 本部门 / 本人）自动过滤，与站内列表一致；
 - 写：按令牌所属用户的角色权限校验 `special:manage`（与站内 `require_perm` 同口径），
   并支持 `Idempotency-Key`（重复提交返回首次结果，同键不同内容 409）；
 - 分页：默认 `page`/`size`；传 `cursor` 时按 id 降序稳定遍历并返回 `next_cursor`；

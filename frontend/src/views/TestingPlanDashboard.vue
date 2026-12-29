@@ -909,9 +909,11 @@ function renderChart() {
     if (bucket.partial) partialAreas.push([{ xAxis: index - 0.5 }, { xAxis: index + 0.5 }])
   })
   if (partialAreas.length) {
+    // 注意：这里不能用 type: 'bar' —— 同一分类下多个 bar 系列会按柱组平分带宽，
+    // 即使 data 为空也会把真实堆叠柱挤到半格，柱心偏离日期刻度。line 不参与柱组布局。
     series.push({
       name: '__partial__',
-      type: 'bar',
+      type: 'line',
       data: [],
       silent: true,
       tooltip: { show: false },

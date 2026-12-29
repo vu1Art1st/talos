@@ -185,3 +185,50 @@ async def collect_vulns_and_assets(
                 "internal_urls": a.internal_urls or [],
             })
     return vulns, assets
+
+async def collect_snapshot_vulns_for_export(
+    session: AsyncSession, report: Report,
+) -> tuple[list[dict], list[dict], list[dict], bool]:
+    """按报告时间点快照构建导出的 `(sections, vulns, assets, is_retest)`。
+
+    初测报告与已冻结复测报告均不读取实时漏洞状态；未结束的进行中复测轮次读取当前轮进度。
+    """
+    from app.services.report_snapshot import build_report_vuln_view
+
+    rows, meta = await build_report_vuln_view(session, report)
+    by_vid = {r["vul_id"]: r for r in rows}
+    sec_list: list[dict] = []
+    for s in sorted(report.sections, key=lambda x: x.order or 0):
+        content = s.content_html
+        if not meta["is_retest"] and content:
+            import re as _re
+            content = _re.sub(r"(测试状态：</strong>)\s*(?:初测|复测)", r"\g<1>初测", content)
+        sec_list.append({
+            "title": s.title, "content_html": content, "vul_id": s.vul_id,
+        })
+    out_vulns: list[dict] = []
+    asset_seen: set[int] = set()
+    assets: list[dict] = []
+    for vid in [s["vul_id"] for s in sec_list if s["vul_id"]]:
+        row = by_vid.get(vid)
+        if not row:
+            continue
+        vul = await session.get(Vul, vid)
+        if vul is None:
+            continue
+        out_vulns.append({
+            "id": vul.id, "title": row["title"] or vul.title,
+            "vul_type": vul.vul_type, "level": vul.level,
+            "status": row["status"], "is_retest": row["is_retest"],
+            "retest_html": row["retest_html"],
+            "display_status_label": row["display_status_label"],
+            "affected_url": vul.affected_url,
+        })
+        for a in vul.assets:
+            if a.id not in asset_seen:
+                asset_seen.add(a.id)
+                assets.append({
+                    "name": a.name, "public_urls": a.public_urls or [],
+                    "internal_urls": a.internal_urls or [],
+                })
+    return sec_list, out_vulns, assets, bool(meta["is_retest"])

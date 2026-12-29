@@ -3,7 +3,7 @@
 #
 # 与 scripts/restore.sh 的分工：
 #   restore.sh       面向 docker compose 栈（VPS 迁移 / 灾备）：起停容器、解包 storage 卷；
-#   restore-local.sh 面向「裸」PostgreSQL（本地 DBngin、WSL 里的独立 PG、任意可达库），不依赖 docker。
+#   restore-local.sh 面向「裸」PostgreSQL（本机非容器 PG、测试用独立 PG 实例或任意可达库），不依赖 docker。
 #
 # 用法（仓库根目录）：
 #   bash scripts/restore-local.sh <备份目录> [选项]

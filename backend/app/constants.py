@@ -67,19 +67,21 @@ VUL_STATUS = {
     VulStatus.FIXED: "已修复",
 }
 
-# 状态机：当前状态 -> 允许流转到的状态（仅测试人员使用的简化流程）
-# 未修复 --关联生成报告(自动)--> 修复中 --发起复测(自动)--> 复测中
+# 状态机：当前状态 -> 允许流转到的状态（人工流转；进入复测中严格批次化）
+# 未修复 --关联生成报告(自动)--> 修复中 --发起复测批次(唯一入口)--> 复测中
 # 复测中 --测试人员手动--> 已修复 / 复测未通过(回修复中) / 已忽略 / 暂不处理
-# 注意：UNFIXED→RETESTING 支持报告复测时跨过FIXING直接流转（修复状态的冗余兜底路径）
-# FIXED→RETESTING 支持已闭环漏洞需要重新复测时直接进入复测状态
+# 注意：进入复测中(55)一律由发起复测批次动作完成，单漏洞流转不允许进入 55。
 VUL_TRANSITIONS = {
-    VulStatus.UNFIXED: {VulStatus.IGNORED, VulStatus.DEFERRED, VulStatus.FIXING, VulStatus.RETESTING},
+    VulStatus.UNFIXED: {VulStatus.IGNORED, VulStatus.DEFERRED, VulStatus.FIXING},
     VulStatus.IGNORED: {VulStatus.UNFIXED},
     VulStatus.DEFERRED: {VulStatus.UNFIXED, VulStatus.FIXING},
-    VulStatus.FIXING: {VulStatus.RETESTING},
+    VulStatus.FIXING: {VulStatus.IGNORED, VulStatus.DEFERRED},
     VulStatus.RETESTING: {VulStatus.IGNORED, VulStatus.DEFERRED, VulStatus.FIXING, VulStatus.FIXED},
-    VulStatus.FIXED: {VulStatus.UNFIXED, VulStatus.RETESTING},  # 已修复可重新打开为未修复，或直接重新复测
+    VulStatus.FIXED: {VulStatus.UNFIXED},
 }
+
+BATCH_ONLY_TARGETS = {VulStatus.RETESTING}
+RETEST_CONCLUSIONS = {"fixed": VulStatus.FIXED, "unfixed": VulStatus.FIXING}
 
 # 测试计划状态机：当前状态 -> 允许流转到的状态
 # 未测试 --开始初测--> 初测中 --初测完成--> 初测完成 --提请复测--> 提请复测
@@ -190,6 +192,9 @@ AUDIT_ACTIONS = {
     "vuln_image_upload": "远程上传漏洞图片",
     "vuln_delete": "删除漏洞",
     "vuln_transition": "漏洞流转",
+    "vuln_retest_conclusion": "提交复测结论",
+    "vuln_retest_revoke": "撤销复测结论",
+    "retest_batch_void": "作废复测批次",
     "plan_transition": "工单流转",
     "plan_claim": "工单认领",
     "plan_create": "创建工单",

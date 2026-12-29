@@ -565,6 +565,11 @@ async def test_report_export_missing_fields_and_affected_url_fallback(
     assert target.rows[3].cells[1].text.strip() == "10.20.1.10"
 
 async def test_report_vuln_state_automation(client: AsyncClient, auth: dict):
+    # 先建并认领一个工单承载复测批次（严格批次化要求报告/漏洞归属工单）
+    plan_id = (await client.post(
+        "/api/v1/testing-plans", headers=auth, json={"system_name": "联动自动化测试工单"},
+    )).json()["id"]
+    await client.post(f"/api/v1/testing-plans/{plan_id}/claim", headers=auth)
     """报告联动状态机：生成报告→修复中，发起复测→复测中，全部已修复/已忽略→报告已完成。"""
     resp = await client.post("/api/v1/assets", headers=auth, json={"name": "联动测试系统"})
     asset_id = resp.json()["id"]
@@ -572,7 +577,10 @@ async def test_report_vuln_state_automation(client: AsyncClient, auth: dict):
         "/api/v1/vulns/batch", headers=auth,
         json={
             "asset_ids": [asset_id],
-            "vulns": [{"title": "联动漏洞A", "level": 20}, {"title": "联动漏洞B", "level": 30}],
+            "vulns": [
+                {"title": "联动漏洞A", "level": 20, "testing_plan_id": plan_id},
+                {"title": "联动漏洞B", "level": 30, "testing_plan_id": plan_id},
+            ],
         },
     )
     vul_a, vul_b = [v["id"] for v in resp.json()]
@@ -580,7 +588,7 @@ async def test_report_vuln_state_automation(client: AsyncClient, auth: dict):
     # 生成报告后关联漏洞自动进入修复中
     resp = await client.post(
         "/api/v1/reports/from-vulns", headers=auth,
-        json={"title": "联动测试报告", "vul_ids": [vul_a, vul_b]},
+        json={"title": "联动测试报告", "vul_ids": [vul_a, vul_b], "testing_plan_id": plan_id},
     )
     assert resp.status_code == 200, resp.text
     report_id = resp.json()["id"]
@@ -596,16 +604,16 @@ async def test_report_vuln_state_automation(client: AsyncClient, auth: dict):
         vul = (await client.get(f"/api/v1/vulns/{vid}", headers=auth)).json()
         assert vul["status"] == 55
 
-    # 复测面板数据源：报告关联漏洞状态列表
+    # 初测报告快照口径：即便实时已发起复测，初测报告视图仍恒为未修复(10)且无复测详情
     resp = await client.get(f"/api/v1/reports/{report_id}/vuln-states", headers=auth)
     assert resp.status_code == 200, resp.text
     states = resp.json()
     assert {s["vul_id"] for s in states} == {vul_a, vul_b}
-    assert all(s["status"] == 55 for s in states)
+    assert all(s["status"] == 10 and s["retest_html"] == "" for s in states)
 
-    # 复测中可选：已修复/复测未通过(回修复中)/已忽略/暂不处理
+    # 复测中可人工豁免流转：已忽略/暂不处理；已修复与复测未通过统一走结论提交
     resp = await client.get(f"/api/v1/vulns/{vul_a}/transitions", headers=auth)
-    assert {t["status"] for t in resp.json()} == {20, 35, 50, 60}
+    assert {t["status"] for t in resp.json()} == {20, 35}
 
     # A 已修复（携带复测详情）：报告尚未全部处理完，不应自动完成
     resp = await client.post(
@@ -617,10 +625,9 @@ async def test_report_vuln_state_automation(client: AsyncClient, auth: dict):
         },
     )
     assert resp.status_code == 200
-    assert resp.json()["retest_html"] == "<p>复测通过，漏洞已修复</p>"
+    assert "<p>复测通过，漏洞已修复</p>" in resp.json()["retest_html"]
     vul = (await client.get(f"/api/v1/vulns/{vul_a}", headers=auth)).json()
-    assert vul["retest_html"] == "<p>复测通过，漏洞已修复</p>"
-    assert vul["retest_json"] == {"type": "doc", "content": []}
+    assert "<p>复测通过，漏洞已修复</p>" in vul["retest_html"]
 
     # B 已忽略：全部为已修复/已忽略，计划复测完成
     resp = await client.post(

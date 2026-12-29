@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.constants import (
+    BATCH_ONLY_TARGETS,
     PLAN_TRANSITIONS,
     STATUS_TIMESTAMP,
     VUL_STATUS,
@@ -15,16 +16,37 @@ from app.constants import (
     PlanStatus,
     VulStatus,
 )
-from app.models import User, Vul, VulLog, VulRetestRecord
+from app.models import TestingPlan, User, Vul, VulLog, VulRetestRecord
 
 
 def can_transition(current: int, target: int) -> bool:
+    if target in BATCH_ONLY_TARGETS:
+        return False
     return target in VUL_TRANSITIONS.get(current, set())
 
 
 def can_plan_transition(current: int, target: int) -> bool:
     """测试计划状态流转校验。"""
     return target in PLAN_TRANSITIONS.get(current, set())
+
+
+async def ensure_plan_retest_entry(
+    session: AsyncSession,
+    vul: Vul,
+    target: int,
+    *,
+    allow_retest_restart: bool = False,
+) -> None:
+    """工单「复测未通过」后，只允许报告级发起复测开启新一轮。"""
+    if (
+        allow_retest_restart
+        or target != VulStatus.RETESTING
+        or vul.testing_plan_id is None
+    ):
+        return
+    plan = await session.get(TestingPlan, vul.testing_plan_id)
+    if plan is not None and plan.status == PlanStatus.RETEST_FAILED:
+        raise HTTPException(400, "工单本轮复测未通过，请先点击「发起复测」开启新一轮")
 
 
 async def load_vulns_or_400(session: AsyncSession, vul_ids: list[int]) -> list[Vul]:
@@ -68,17 +90,33 @@ async def create_draft_vulns(
 
 
 async def _has_current_round_retest(session: AsyncSession, vul: Vul) -> bool:
-    """本轮复测（最近一次进入复测中之后）是否新增了复测记录。
+    """本轮复测是否已有未撤销的有效复测结论记录（按进行中轮次 ID 判定）。"""
+    from app.models import TestingPlanRetestRound
 
-    - 基准时间取 vul.notice_time：漏洞处于「复测中」时该字段即最近进入复测中的打点时间，
-      历史轮次的复测记录（create_time 早于该时间）不视为本轮复测结论；
-    - notice_time 为空（历史数据未打点）时退化为检查是否存在任意非空复测记录，兼容旧口径。
-    """
+    if vul.testing_plan_id is not None:
+        active_round_id = await session.scalar(
+            select(TestingPlanRetestRound.id).where(
+                TestingPlanRetestRound.plan_id == vul.testing_plan_id,
+                TestingPlanRetestRound.done_time.is_(None),
+            ).limit(1)
+        )
+        if active_round_id is None:
+            return False
+        return (await session.execute(
+            select(VulRetestRecord.id).where(
+                VulRetestRecord.vul_id == vul.id,
+                VulRetestRecord.round_id == active_round_id,
+                VulRetestRecord.content_html != "",
+                VulRetestRecord.revoked_at.is_(None),
+            ).limit(1)
+        )).scalar_one_or_none() is not None
+
     stmt = (
         select(VulRetestRecord.id)
         .where(
             VulRetestRecord.vul_id == vul.id,
             VulRetestRecord.content_html != "",
+            VulRetestRecord.revoked_at.is_(None),
         )
         .limit(1)
     )
@@ -141,6 +179,8 @@ async def transition(
     comment: str = "",
     retest_submitted: bool = False,
     skip_conclusion: bool = False,
+    allow_retest_restart: bool = False,
+    allow_batch_entry: bool = False,
 ) -> Vul:
     """执行状态流转：校验合法性、打时间戳、写日志、通知提交人。
 
@@ -148,14 +188,21 @@ async def transition(
       用于复测结论校验时跳过「本轮复测新增记录」查询；
     - skip_conclusion：跳过复测结论校验（报告联动等系统自动流转使用，
       非人工确认复测结论，不受「本轮复测需填写结论」约束）。
+    - allow_retest_restart：允许从工单「复测未通过」直接进入复测中，
+      仅供报告级「发起复测」使用。
     """
     if target not in VUL_STATUS:
         raise HTTPException(400, f"非法状态: {target}")
-    if not can_transition(vul.status, target):
+    if target in BATCH_ONLY_TARGETS and not allow_batch_entry:
+        raise HTTPException(400, "进入「复测中」需通过报告或工单的批次动作开启新一轮，请先点击「发起复测」")
+    if not (allow_batch_entry and target in BATCH_ONLY_TARGETS) and not can_transition(vul.status, target):
         raise HTTPException(
             400,
             f"不允许从「{VUL_STATUS.get(vul.status, vul.status)}」流转到「{VUL_STATUS[target]}」",
         )
+    await ensure_plan_retest_entry(
+        session, vul, target, allow_retest_restart=allow_retest_restart,
+    )
     if not skip_conclusion:
         await ensure_retest_conclusion(session, vul, target, retest_submitted)
 
@@ -166,6 +213,8 @@ async def transition(
         setattr(vul, ts_field, now())
     if target == VulStatus.RETESTING:
         vul.is_retest = True
+    if old_status == VulStatus.FIXED and target != VulStatus.FIXED:
+        vul.fix_time = None
 
     action = f"{VUL_STATUS[old_status]} → {VUL_STATUS[target]}"
     session.add(VulLog(
@@ -198,30 +247,15 @@ def add_log(session: AsyncSession, vul: Vul, operator: User, action: str, conten
     ))
 
 
-async def set_status(session: AsyncSession, vul: Vul, target: int, operator: User, comment: str = "") -> Vul:
-    """直接设置状态（不受状态机流转限制，供编辑页/报告编辑页点选）：校验字典、打时间戳、写日志。"""
-    if target not in VUL_STATUS:
-        raise HTTPException(400, f"非法状态: {target}")
-    if target == vul.status:
-        return vul
-    await ensure_retest_conclusion(session, vul, target)
-    old_status = vul.status
-    vul.status = target
-    ts_field = STATUS_TIMESTAMP.get(target)
-    if ts_field:
-        setattr(vul, ts_field, now())
-    if target == VulStatus.RETESTING:
-        vul.is_retest = True
-    add_log(session, vul, operator, f"{VUL_STATUS[old_status]} → {VUL_STATUS[target]}", comment)
-    return vul
-
-
 async def auto_transition(
     session: AsyncSession,
     vul_ids: list[int],
     target: int,
     operator: User,
     comment: str,
+    *,
+    allow_retest_restart: bool = False,
+    allow_batch_entry: bool = False,
 ) -> list[Vul]:
     """批量自动流转（报告联动触发）：仅对当前状态允许流转到 target 的漏洞生效，静默跳过其余。"""
     if not vul_ids:
@@ -231,9 +265,13 @@ async def auto_transition(
     ).scalars().all()
     changed = []
     for vul in vulns:
-        if can_transition(vul.status, target):
+        if target in BATCH_ONLY_TARGETS or can_transition(vul.status, target):
             # 系统自动流转（报告联动）跳过复测结论校验，避免「复测中自动回修复中」被误拦
-            await transition(session, vul, target, operator, comment, skip_conclusion=True)
+            await transition(
+                session, vul, target, operator, comment,
+                skip_conclusion=True, allow_retest_restart=allow_retest_restart,
+                allow_batch_entry=allow_batch_entry,
+            )
             changed.append(vul)
     return changed
 
@@ -249,7 +287,7 @@ async def sync_plan_retest_state(
 
     判定口径为**工单级**：以工单全部关联漏洞（`Vul.testing_plan_id`）的复测结论为准，
     不按单份报告的章节聚合：
-    - 全部漏洞均为「已修复/已忽略」且工单处于「提请复测/复测中」→ 进入「复测完成」，
+    - 全部漏洞均为「已修复/已忽略」且工单处于「提请复测/复测中/复测未通过」→ 进入「复测完成」，
       打复测完成时间并给当前复测轮次打完成点；
     - 当前轮次已有复测报告、全部漏洞均已形成复测结论且仍有未闭环漏洞 →
       进入「复测未通过」，结束本轮但不写复测完成时间；
@@ -312,7 +350,11 @@ async def sync_plan_retest_state(
         current_round_has_report = any(
             r.done_time is None and r.report_id is not None for r in plan.retest_rounds
         )
-        if all_closed and plan.status in (PlanStatus.RETEST_APPLY, PlanStatus.RETESTING):
+        if all_closed and plan.status in (
+            PlanStatus.RETEST_APPLY,
+            PlanStatus.RETESTING,
+            PlanStatus.RETEST_FAILED,
+        ):
             plan.status = PlanStatus.RETEST_DONE  # 复测完成
             plan.retest_done_time = done_date or now().date().isoformat()
             # 当前复测轮次闭环，打完成点
@@ -329,10 +371,17 @@ async def sync_plan_retest_state(
             # 本轮复测处理已结束，但结论未通过；再次发起复测时开启新一轮
             plan_service.finish_retest_round(plan)
         elif not all_closed and plan.status == PlanStatus.RETEST_DONE:
-            plan.status = PlanStatus.RETESTING  # 复测完成 → 复测中
-            plan.retest_done_time = ""
-            # 撤销完成点，重开最近一轮复测
-            plan_service.reopen_retest_round(plan)
+            # 已闭环工单出现未闭环漏洞：交由统一重算按复测历史判定 65/30
+            from app.services.retest_batch_service import reconcile_active_round
+
+            await session.flush()
+            await reconcile_active_round(session, plan_id)
+        elif plan.status == PlanStatus.RETEST_FAILED and not all_closed:
+            has_retesting = any(s == VulStatus.RETESTING for s, _ in rows)
+            if has_retesting:
+                plan.status = PlanStatus.RETESTING
+                plan.retest_done_time = ""
+                plan_service.reopen_retest_round(plan)
     return completed
 
 
@@ -354,6 +403,7 @@ async def sync_vul_retest_html(session: AsyncSession, vul: Vul) -> None:
     records = (
         await session.execute(
             select(VulRetestRecord).where(VulRetestRecord.vul_id == vul.id)
+            .where(VulRetestRecord.revoked_at.is_(None))
             .order_by(VulRetestRecord.create_time, VulRetestRecord.id)
         )
     ).scalars().all()

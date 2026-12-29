@@ -51,7 +51,7 @@
       <el-alert v-if="plan.status === 65" type="error" :closable="false" show-icon
                 title="本轮复测未通过">
         <template #default>
-          仍有复测未修复的漏洞；再次收到复测需求并发起复测后，工单将重新进入「复测中」。
+          仍有复测未修复的漏洞；如需再次复测，请先在报告区点击「发起复测」开启新一轮。
         </template>
       </el-alert>
 
@@ -84,8 +84,9 @@
       <!-- 漏洞区 -->
       <el-card shadow="never">
         <template #header>
-          <div class="flex items-center">
-            <span class="font-medium">漏洞（{{ vulns.length }}）</span>
+          <div class="flex items-center flex-wrap gap-2">
+            <span class="font-medium">漏洞（{{ displayVulns.length }}<template v-if="onlyPending">/{{ vulns.length }}</template>）</span>
+            <el-checkbox v-if="pendingCount > 0" v-model="onlyPending" size="small">仅看待处理（{{ pendingCount }}）</el-checkbox>
             <div class="flex-1" />
             <el-button v-if="canOperate && canCompleteNoVuln && !vulns.length" size="small"
                        type="success" plain class="!mr-2" @click="openNoVulnDialog">
@@ -112,14 +113,17 @@
           </VulnFormPanel>
         </div>
 
-        <el-empty v-if="!vulns.length" description="暂无漏洞，点击右上角「录入漏洞」或「从漏洞库选择」开始" :image-size="80" />
+        <el-empty v-if="!displayVulns.length" description="暂无待显示漏洞" :image-size="80" />
         <!-- 外层容器用于「编辑后回跳」定位：展开目标漏洞行并滚动到可见位置 -->
         <div v-else ref="vulnTableRef">
-          <el-table :data="vulns" size="small" row-key="id" :expand-row-keys="expandedVulnKeys">
+          <el-table :data="displayVulns" size="small" row-key="id" :expand-row-keys="expandedVulnKeys">
             <el-table-column type="expand">
               <template #default="{ row }">
-                <div class="px-6 py-3 bg-gray-50/60" :data-vuln-id="row.id">
+                <div class="px-6 py-3 bg-gray-50/60 space-y-2" :data-vuln-id="row.id">
                   <VulnRetestPanel :vul-id="row.id" @changed="onRetestChanged" />
+                  <div v-if="hasNextPending(row.id)" class="flex justify-end">
+                    <el-button size="small" link type="primary" @click="goNextPending(row.id)">下一个待处理漏洞</el-button>
+                  </div>
                 </div>
               </template>
             </el-table-column>
@@ -165,18 +169,21 @@
                     </el-button>
                     <template #dropdown>
                       <el-dropdown-menu>
-                        <template v-if="transitionsMap[row.id]?.length">
-                          <el-dropdown-item v-for="t in transitionsMap[row.id]" :key="t.status" :command="t.status">
+                        <template v-if="rowTransitions(row).length">
+                          <el-dropdown-item v-for="t in rowTransitions(row)" :key="t.status" :command="t.status">
                             {{ t.name }}
                           </el-dropdown-item>
                         </template>
-                        <el-dropdown-item v-else disabled>无可流转状态</el-dropdown-item>
+                        <el-dropdown-item v-else disabled>
+                          {{ plan.status === 65 ? '请先发起复测' : '无可流转状态' }}
+                        </el-dropdown-item>
                       </el-dropdown-menu>
                     </template>
                   </el-dropdown>
-                  <el-button v-if="canManageVulns" size="small" type="warning" link
-                             @click="editVuln(row)">
-                    编辑
+                  <el-button v-if="row.can_edit" size="small" type="warning" link @click="openEditVuln(row)">编辑</el-button>
+                  <el-button v-if="row.status === 55 && row.can_retest" size="small" type="primary" link
+                             @click="expandForRetest(row.id)">
+                    {{ row.retest_action === 'revoke' ? '撤销结论' : '处理复测' }}
                   </el-button>
                   <el-popconfirm v-if="canManageVulns" title="确认删除该漏洞？删除后不可恢复" width="220"
                                  @confirm="removeVuln(row)">
@@ -196,6 +203,11 @@
 
       <!-- 漏洞详情弹窗：点击漏洞标题就地弹出（公共组件，与远程检测共用） -->
       <VulnDetailDialog v-model:visible="vulnDetailVisible" :vuln-id="detailVulnId" />
+      <VulnFormDialog v-model:visible="editDialogVisible" :edit-id="editingVulnId" @saved="onEditDialogSaved" />
+      <StartRetestDialog
+        v-model:visible="retestDialogVisible" :plan-id="planId" :src-report-id="retestSrcReportId"
+        @started="onRetestBatchStarted" @focus-current="onFocusActiveRound"
+      />
 
       <!-- 从漏洞库选择漏洞 -->
       <el-dialog
@@ -278,8 +290,13 @@
 
         <el-empty v-if="!plan.reports?.length" description="暂无报告，录入漏洞后可生成报告" :image-size="80" />
         <div v-for="r in plan.reports" :key="r.id" class="py-3 border-b border-gray-100 last:border-0">
-          <div class="flex items-center gap-2">
+          <div class="flex items-center gap-2 flex-wrap">
             <span class="text-sm font-medium">{{ r.title }}</span>
+            <span v-if="reportRoundTag(r)" class="tl-tag" :style="softStyle(reportRoundColor(r))">
+              {{ reportRoundTag(r) }}
+            </span>
+            <span v-if="r.snapshot_frozen && reportRoundNo(r)" class="tl-tag" :style="softStyle('sage')">快照已冻结</span>
+            <span v-else-if="!r.is_retest && isRetestTitle(r.title)" class="tl-tag" :style="softStyle('sky')">初测快照</span>
             <!-- 复测状态（未发起复测 / 复测中 / 复测完成）：区分已复测与未复测的报告 -->
             <el-tooltip :content="retestStateTip(r)">
               <span class="tl-tag" :style="retestStateSoftStyle(r.retest_state)">
@@ -288,20 +305,15 @@
             </el-tooltip>
             <span class="text-xs text-gray-400">生成于 {{ fmtDateTime(r.create_time) }}</span>
             <div class="flex-1" />
-            <el-popconfirm v-if="canOperate"
-                           title="发起复测将通知整改并使漏洞进入复测中，系统将自动生成复测报告，确认？" width="280"
-                           @confirm="startRetest(r)">
-              <template #reference>
-                <el-button size="small" type="danger" plain>发起复测</el-button>
-              </template>
-            </el-popconfirm>
+            <el-button v-if="canOperate && reportRetestButton(r)" size="small" type="danger" plain
+                       @click="openStartRetest(r.id)">{{ reportRetestButton(r) }}</el-button>
             <el-button size="small" type="primary" plain @click="editReport(r.id)">
               编辑内容
             </el-button>
             <el-button size="small" plain :loading="exporting[r.id] === 'docx'" @click="doExport(r, 'docx')">
               导出 Word
             </el-button>
-            <el-popconfirm v-if="canOperate" title="确认删除该报告？将一并移除其导出记录" width="240"
+            <el-popconfirm v-if="canOperate" :title="removeReportConfirmTitle(r)" width="240"
                            @confirm="removeReport(r)">
               <template #reference>
                 <el-button size="small" type="danger" plain>删除</el-button>
@@ -412,11 +424,13 @@ import { fmtDateTime, fmtSlaRemaining } from '../utils/format'
 import type { PlanDrawerTab, Report, Vuln } from '../types'
 import { usePlanDetail } from '../composables/usePlanDetail'
 import { usePlanReports } from '../composables/usePlanReports'
-import { usePlanVulnFlow } from '../composables/usePlanVulnFlow'
+import { usePlanVulnFlow, visibleVulnTransitions } from '../composables/usePlanVulnFlow'
 import { usePlanVulnPicker } from '../composables/usePlanVulnPicker'
 import { useReportExports } from '../composables/useReportExports'
 import { withRedirect } from '../composables/useNavBack'
 import VulnFormPanel from './VulnFormPanel.vue'
+import VulnFormDialog from './VulnFormDialog.vue'
+import StartRetestDialog from './StartRetestDialog.vue'
 import VulnRetestPanel from './VulnRetestPanel.vue'
 import FilePreviewDialog from './FilePreviewDialog.vue'
 import VulnDetailDialog from './VulnDetailDialog.vue'
@@ -493,10 +507,14 @@ const { transitionsMap, loadTransitions, transition } = usePlanVulnFlow(
   reloadAfterChange,
 )
 
+function rowTransitions(row: Vuln) {
+  return visibleVulnTransitions(transitionsMap.value[row.id] ?? [], plan.value?.status)
+}
+
 const {
   genFormVisible, genTitle, genVulIds, generating,
   noVulnVisible, noVulnConclusion, noVulnGenReport, noVulnTitle, noVulnSubmitting,
-  toggleGenForm, generateReport, removeReport, startRetest, openNoVulnDialog, completeNoVuln,
+  toggleGenForm, generateReport, removeReport, openNoVulnDialog, completeNoVuln,
 } = usePlanReports({
   getPlanId: () => props.planId,
   getSystemName: () => plan.value?.system_name ?? '',
@@ -564,10 +582,10 @@ const nextAction = computed<{ label: string; action: () => void } | null>(() => 
     return { label: '生成报告', action: toggleGenForm }
   }
   // 有报告但未发起复测：发起复测
-  if ((s === 30 || s === 40) && plan.value.reports?.length && canOperate.value) {
+  if ((s === 30 || s === 40 || s === 65) && plan.value.reports?.length && canOperate.value) {
     const firstReport = plan.value.reports[0]
-    if (firstReport && firstReport.retest_state === 'none') {
-      return { label: '发起复测', action: () => void confirmStartRetest(firstReport) }
+    if (s === 65 || (firstReport && firstReport.retest_state === 'none')) {
+      return { label: '发起复测', action: () => openStartRetest(firstReport.id) }
     }
   }
   // 复测中 / 复测未通过：处理复测漏洞
@@ -578,17 +596,63 @@ const nextAction = computed<{ label: string; action: () => void } | null>(() => 
 })
 
 /** 下一步「发起复测」复用与行内按钮相同的确认文案，避免绕过确认直接发请求 */
-async function confirmStartRetest(r: Report) {
-  try {
-    await ElMessageBox.confirm(
-      '发起复测将通知整改并使漏洞进入复测中，系统将自动生成复测报告，确认？',
-      '发起复测',
-      { confirmButtonText: '确认', cancelButtonText: '取消', type: 'warning' },
-    )
-  } catch {
-    return
+function confirmStartRetest(r: Report) {
+  openStartRetest(r.id)
+}
+
+function isRetestTitle(title: string) {
+  return title.includes('复测')
+}
+
+function roundForReport(r: Report) {
+  const rounds = plan.value?.retest_rounds ?? []
+  return rounds.find((rd) => rd.report_id === r.id || (r.round_id && rd.id === r.round_id))
+}
+
+function reportRoundNo(r: Report): number {
+  return roundForReport(r)?.round_no ?? 0
+}
+
+function reportRoundTag(r: Report): string {
+  const rd = roundForReport(r)
+  if (!rd) return ''
+  if (rd.is_branch) {
+    const src = roundsTitleRoundNo(r, rd.src_report_id)
+    return src ? `第 ${rd.round_no} 轮（分支：源自第 ${src} 轮）` : `第 ${rd.round_no} 轮（分支）`
   }
-  await startRetest(r)
+  return `第 ${rd.round_no} 轮`
+}
+
+function roundsTitleRoundNo(_r: Report, srcReportId?: number | null): number {
+  if (!srcReportId || !plan.value) return 0
+  const src = plan.value.reports?.find((x) => x.id === srcReportId)
+  return src ? reportRoundNo(src) : 0
+}
+
+function reportRoundColor(r: Report) {
+  return roundForReport(r)?.is_branch ? 'amber' : 'sky'
+}
+
+function reportRetestButton(r: Report): string {
+  if (!plan.value) return ''
+  const active = (plan.value.retest_rounds ?? []).some((rd) => !rd.done_time)
+  const latestRound = [...(plan.value.retest_rounds ?? [])].sort((a, b) => b.round_no - a.round_no)[0]
+  const isLatestReport = latestRound && latestRound.report_id === r.id
+  if (!isRetestTitle(r.title)) {
+    if (!active && (!latestRound || r.id === plan.value.reports?.[0]?.id) && (!r.all_closed || plan.value.status === 65)) {
+      return '发起复测'
+    }
+    return ''
+  }
+  if (active) return ''
+  if (isLatestReport && (!r.all_closed || plan.value.status === 65)) return '发起下一轮复测'
+  return '从本轮分叉复测'
+}
+
+function removeReportConfirmTitle(r: Report): string {
+  return r.round_id
+    ? '删除复测报告将回退本轮复测结论与相关漏洞状态（若有下游分支需先删子报告），确认删除？'
+    : '确认删除该报告？将一并移除其导出记录'
 }
 
 // 数据加载（refresh）与漏洞选择器（openVulnPicker / loadPickerVulns / attachPickerVulns）
@@ -716,8 +780,61 @@ function hostFullPath(vulnId?: number): string {
   return qs ? `${path}?${qs}` : path
 }
 
-function editVuln(row: Vuln) {
-  void router.push(withRedirect(`/vulns/${row.id}/edit`, hostFullPath(row.id)))
+const editDialogVisible = ref(false)
+const editingVulnId = ref<number | null>(null)
+const retestDialogVisible = ref(false)
+const retestSrcReportId = ref<number | null>(null)
+const onlyPending = ref(false)
+
+const pendingVulns = computed(() => vulns.value.filter((v) => v.status === 55))
+const pendingCount = computed(() => pendingVulns.value.length)
+const displayVulns = computed(() => (onlyPending.value ? pendingVulns.value : vulns.value))
+
+function openEditVuln(row: Vuln) {
+  editingVulnId.value = row.id
+  editDialogVisible.value = true
+}
+
+async function onEditDialogSaved() {
+  await reloadAfterChange()
+}
+
+async function expandForRetest(id: number) {
+  expandedVulnKeys.value = Array.from(new Set([...expandedVulnKeys.value, id]))
+  await nextTick()
+  scrollToVulnRow(id)
+}
+
+function hasNextPending(currentId: number): boolean {
+  return pendingVulns.value.some((v) => v.id !== currentId)
+}
+
+async function goNextPending(currentId: number) {
+  const list = pendingVulns.value
+  if (list.length < 2) return
+  const idx = list.findIndex((v) => v.id === currentId)
+  const next = list[(idx + 1) % list.length]
+  expandedVulnKeys.value = [next.id]
+  await nextTick()
+  scrollToVulnRow(next.id)
+}
+
+function openStartRetest(reportId: number) {
+  retestSrcReportId.value = reportId
+  retestDialogVisible.value = true
+}
+
+async function onRetestBatchStarted() {
+  onlyPending.value = false
+  await reloadAfterChange()
+  const firstPending = pendingVulns.value[0]
+  if (firstPending) await expandForRetest(firstPending.id)
+}
+
+async function onFocusActiveRound(_roundId: number) {
+  retestDialogVisible.value = false
+  const firstPending = pendingVulns.value[0]
+  if (firstPending) await expandForRetest(firstPending.id)
 }
 
 function editReport(reportId: number) {

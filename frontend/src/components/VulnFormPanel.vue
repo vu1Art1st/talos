@@ -109,9 +109,7 @@
               </el-select>
             </el-form-item>
             <el-form-item v-if="editId" label="漏洞状态">
-              <el-select v-model="vul.status" class="w-full" placeholder="选择漏洞状态">
-                <el-option v-for="(name, code) in meta?.vul_status" :key="code" :label="name" :value="Number(code)" />
-              </el-select>
+              <span class="text-sm">{{ currentStatusName }}</span>
             </el-form-item>
             <el-form-item label="漏洞来源">
               <!-- 关联渗透测试工单：来源固定为「渗透测试工单」不可修改；单独提交时可选远程检测来源 -->
@@ -151,7 +149,7 @@
         </el-form>
       </el-card>
 
-      <div v-if="editId && vulns[0]?.id" id="retests" class="scroll-mt-4">
+      <div v-if="editId && vulns[0]?.id && showRetestSection" id="retests" class="scroll-mt-4">
         <div class="mb-3 flex items-center gap-2">
           <span class="font-medium">复测记录</span>
           <span class="text-xs text-gray-400">可直接新增、编辑和删除本条漏洞的复测记录</span>
@@ -215,6 +213,7 @@ import CvssCalculator from './CvssCalculator.vue'
 import TemplatePickerDialog from './TemplatePickerDialog.vue'
 import VulnRetestPanel from './VulnRetestPanel.vue'
 import { useAuthStore } from '../stores/auth'
+import { statusLabel, statusName } from '../utils/colors'
 
 // 漏洞录入/编辑表单面板：供独立页（VulnEdit）与测试计划流程抽屉复用。
 // 组件内不做路由跳转，保存成功后仅 emit saved，由宿主决定后续行为。
@@ -223,8 +222,14 @@ const props = defineProps<{
   editId?: number | null   // 编辑态漏洞 ID
   asideActions?: boolean   // 独立编辑页：操作按钮渲染为右侧固定栏（与报告编辑页一致）
   embedded?: boolean       // 抽屉内嵌：外层漏洞区已是卡片，内部表单改为无边框分区
+  showRetestSection?: boolean
+  reportId?: number | null
+  reportRevision?: number
 }>()
-const emit = defineEmits<{ (e: 'saved', vulns: VulnForm[]): void }>()
+const emit = defineEmits<{
+  (e: 'saved', vulns: VulnForm[]): void
+  (e: 'report-updated', report: unknown): void
+}>()
 
 const auth = useAuthStore()
 const router = useRouter()
@@ -232,6 +237,8 @@ const router = useRouter()
 const meta = ref<Record<string, Record<number, string>> | null>(null)
 const saving = ref(false)
 const editId = props.editId ?? null
+const vulTestingPlanId = ref<number | null>(null)
+const showRetestSection = computed(() => props.showRetestSection ?? false)
 const planId = props.planId ?? null
 const accessKnown = ref(!editId)
 const editAllowed = ref(!editId)
@@ -360,6 +367,15 @@ function addVuln() {
   vulns.value.push(block)
 }
 
+function vulStatusOptionLabel(vul: VulnForm, code: string | number, name: string) {
+  const status = Number(code)
+  return status === vul.status ? statusLabel(status, vul.is_retest, { [status]: name }) : name
+}
+const currentStatusName = computed(() => {
+  const s = vulns.value[0]?.status
+  return s ? statusLabel(s, vulns.value[0]?.is_retest, { [s]: statusName(s) }) : '-'
+})
+
 // ---------- 知识库模板套用 ----------
 // 搜索与筛选统一由 TemplatePickerDialog 承担（默认作用域＝当前漏洞类型，可切全部模板）；
 // 本组件只负责打开弹窗、覆盖确认与回填，弹窗在确认被取消时保持打开以便继续挑选。
@@ -426,17 +442,35 @@ async function save() {
   try {
     // 剔除前端临时字段；影响URL 提交前统一清洗（切分/trim/去空/去重保序），与后端口径一致
     const toPayload = (v: VulnForm) => {
-      const { cvss_sync_level, ...rest } = v
-      return { ...rest, affected_url: joinAffectedUrl(parseAffectedUrl(v.affected_url)) }
+      const payload: Partial<VulnForm> = { ...v }
+      delete payload.cvss_sync_level
+      delete payload.is_retest
+      delete payload.status
+      delete payload.testing_plan_id
+      return { ...payload, affected_url: joinAffectedUrl(parseAffectedUrl(v.affected_url)) }
     }
     if (editId) {
-      const { data } = await client.put(`/vulns/${editId}`, {
+      const { data } = await client.put<Vuln>(`/vulns/${editId}`, {
         ...toPayload(vulns.value[0]),
         asset_ids: targetForm.assetIds,
         testing_plan_id: selectedPlanId.value,
       })
       ElMessage.success('保存成功')
-      emit('saved', [data])
+      emit('saved', [{ ...vulns.value[0], id: data.id }])
+    } else if (props.reportId) {
+      const items = vulns.value.map((v) => ({
+        ...toPayload(v),
+        testing_plan_id: selectedPlanId.value ?? planId ?? undefined,
+      }))
+      const rep = await client.get<{ revision: number }>(`/reports/${props.reportId}`, {
+        meta: { skipErrorPage: true },
+      })
+      const { data } = await client.post(`/reports/${props.reportId}/vulns/batch`, {
+        revision: rep.data.revision,
+        vulns: items,
+      }, { meta: { skipErrorPage: true } })
+      emit('report-updated', data)
+      ElMessage.success(`已录入 ${items.length} 个漏洞并加入当前报告`)
     } else {
       const { data } = await client.post('/vulns/batch', {
         asset_ids: targetForm.assetIds,
@@ -478,7 +512,7 @@ function resetForNext() {
   formRevision.value += 1
 }
 
-defineExpose({ resetForNext })
+defineExpose({ resetForNext, save })
 
 // 按资产ID加载并回显资产（供计划关联资产预填与编辑回显复用）
 async function loadAssetsByIds(ids: number[]) {
@@ -499,6 +533,7 @@ onMounted(async () => {
   await loadPlans()
   if (editId) {
     const { data: vul } = await client.get<Vuln>(`/vulns/${editId}`)
+    vulTestingPlanId.value = vul.testing_plan_id ?? null
     editAllowed.value = vul.can_edit === true
     accessKnown.value = true
     if (!editAllowed.value) return

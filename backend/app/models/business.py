@@ -114,7 +114,7 @@ class Vul(Base):
 
 
 class VulRetestRecord(Base):
-    """漏洞复测记录：复测处理页可为同一漏洞新增多条「漏洞修复」富文本记录。"""
+    """漏洞复测记录：绑定复测轮次的结论详情；历史无轮次记录仅作归档展示。"""
 
     __tablename__ = "vul_retest_records"
 
@@ -126,6 +126,13 @@ class VulRetestRecord(Base):
     content_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     creator_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     username: Mapped[str] = mapped_column(String(64), default="")
+    round_id: Mapped[int | None] = mapped_column(
+        ForeignKey("testing_plan_retest_rounds.id", ondelete="SET NULL"), nullable=True, index=True,
+    )
+    conclusion: Mapped[str | None] = mapped_column(String(16), nullable=True)  # fixed / unfixed
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    revoked_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    revoke_reason: Mapped[str] = mapped_column(Text, default="")
     create_time: Mapped[datetime] = mapped_column(DateTime, default=now)
     update_time: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
 

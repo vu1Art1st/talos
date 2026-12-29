@@ -54,6 +54,9 @@ class VulOut(VulIn):
     submitter_id: int | None = None
     # 当前请求用户是否可直接编辑本漏洞（有关联工单时仅认领者，不因管理员角色放行）
     can_edit: bool = False
+    can_retest: bool = False
+    retest_action: str | None = None  # submit / revoke / None
+    active_round_id: int | None = None
     assets: list[AssetBrief] = []
     submit_time: datetime | None = None
     audit_time: datetime | None = None
@@ -195,31 +198,54 @@ class VulBatchDeleteIn(BaseModel):
 
 
 class VulUpdateIn(VulIn):
-    """编辑漏洞：在 VulIn 基础上允许直接调整漏洞状态（下拉选项与 VUL_STATUS 一致）。"""
-
-    status: int | None = None
+    """编辑漏洞基础资料：状态变更与工单归属调整走专门动作，不在全量表单中混写。"""
 
 
 class VulTransitionIn(BaseModel):
     status: int
     comment: str = ""
-    # 复测编辑界面随流转一并提交的复测详情（可选）
+    # 兼容历史调用：流转到复测结论时携带的内容转为结构化复测记录，不再直接写 retest_html
     retest_html: OptHtmlStr = None
     retest_json: dict | None = None
+
+
+class RetestConclusionIn(BaseModel):
+    round_id: int
+    conclusion: Literal["fixed", "unfixed"]
+    content_html: HtmlStr = Field(min_length=1)
+    title: str | None = Field(default=None, max_length=255)
+
+    @field_validator("content_html")
+    @classmethod
+    def _require_nonempty_html(_cls, value: str) -> str:
+        import re
+
+        text = re.sub(r"<[^>]+>", "", value or "").strip()
+        if not text and "<img" not in value:
+            raise ValueError("请填写复测验证详情")
+        return value
+
+    @field_validator("title")
+    @classmethod
+    def _clean_conclusion_title(_cls, value: str | None) -> str | None:
+        return (value or "").strip() or None
+
+
+class RetestRevokeIn(BaseModel):
+    reason: str = Field(min_length=1, max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def _clean_reason(_cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("请填写撤销原因")
+        return value
 
 
 class VulDelayIn(BaseModel):
     delay_days: int = Field(gt=0)
     delay_reason: str
-
-
-class VulFieldsIn(BaseModel):
-    """报告编辑页漏洞字段下拉框快捷调整：各字段可选，仅更新传入项。"""
-
-    status: int | None = None
-    level: int | None = None
-    vul_type: int | None = None
-    layer: int | None = None
 
 
 class VulRetestRecordIn(BaseModel):
@@ -251,6 +277,11 @@ class VulRetestRecordOut(VulRetestRecordIn):
     id: int
     vul_id: int
     username: str = ""
+    round_id: int | None = None
+    conclusion: str | None = None
+    revoked_at: datetime | None = None
+    revoked_by_id: int | None = None
+    revoke_reason: str = ""
     create_time: datetime | None = None
     update_time: datetime | None = None
 

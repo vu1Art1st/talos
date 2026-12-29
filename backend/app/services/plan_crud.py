@@ -109,9 +109,9 @@ async def update_plan(
         ).scalar_one()
         if vul_count:
             raise HTTPException(400, "该计划存在关联漏洞，不能流转为「测试通过」")
-    # 手动流转到「复测中」时记一轮复测（已有进行中轮次则不重复计数）
+    # 严格批次化：手动把工单切到「复测中」不再隐式开启批次（进入复测必须走发起复测批次）
     if not forced and new_status == PlanStatus.RETESTING and row.status != PlanStatus.RETESTING:
-        plan_service.start_retest_round(session, row, "手动流转至复测中", user.id)
+        raise HTTPException(400, "请通过「发起复测」开启新的复测批次，不直接修改工单状态")
 
     payload = dict(data)
     payload.pop("force_status", None)

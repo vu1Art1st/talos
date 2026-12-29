@@ -4,6 +4,7 @@ from datetime import datetime
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .common import HtmlStr, ReportBrief
+from .vuln import VulIn
 
 
 class SectionIn(BaseModel):
@@ -65,6 +66,8 @@ class ReportOut(ReportMetaIn):
     revision: int = 0
     actual_mandays: float = 0  # 实际人天（自动计算：结束日期 - 开始日期）
     testing_plan_id: int | None = None
+    round_id: int | None = None
+    snapshot_frozen: bool = False
     source_import_batch_id: int | None = None
     creator_id: int | None = None
     create_time: datetime | None = None
@@ -80,6 +83,8 @@ class ReportListOut(ReportMetaIn):
     revision: int = 0
     actual_mandays: float = 0  # 实际人天（自动计算：结束日期 - 开始日期）
     testing_plan_id: int | None = None
+    round_id: int | None = None
+    snapshot_frozen: bool = False
     source_import_batch_id: int | None = None
     ticket_id: str = ""  # 关联工单号（由关联渗透测试工单提供，未关联为空）
     ticket_system_name: str = ""  # 关联工单的测试系统名称
@@ -196,8 +201,46 @@ class ReportVulnStateOut(BaseModel):
     level: int = 30
     vul_type: int = 75
     layer: int = 10
+    is_retest: bool = False
     retest_html: str = ""
     retest_json: dict | None = None
+    can_edit: bool = False
+    can_retest: bool = False
+    retest_action: str | None = None
+    active_round_id: int | None = None
+    snapshot_frozen: bool = False
+    display_status_label: str = ""
+
+
+class RetestBatchIn(BaseModel):
+    target_vul_ids: list[int] | None = None
+    src_report_id: int | None = None
+
+
+class RetestBaselineCandidateOut(BaseModel):
+    vul_id: int
+    title: str
+    baseline_status: int
+    baseline_status_label: str
+    baseline_is_retest: bool = False
+    live_status: int
+
+
+class RetestBatchOut(BaseModel):
+    round_id: int
+    round_no: int
+    report_id: int | None = None
+    report_title: str = ""
+    vul_ids: list[int] = Field(default_factory=list)
+
+
+class VoidRetestBatchIn(BaseModel):
+    reason: str = Field(min_length=1, max_length=500)
+
+
+class ReportVulnBatchCreateIn(BaseModel):
+    revision: int
+    vulns: list[VulIn] = Field(min_length=1)
 
 
 class ReportSimilarityIn(BaseModel):

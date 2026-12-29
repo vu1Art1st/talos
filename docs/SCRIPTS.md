@@ -19,7 +19,7 @@
 
 ## 一、总览
 
-### 1.1 部署与开发/测试脚本 `scripts/`（14 个部署脚本 + `test` / `clean` / `e2e` 三个辅助脚本的 sh+ps1 双份，合计 1 987 行）
+### 1.1 部署与开发/测试脚本 `scripts/`（17 个 `.sh` + 4 个 `.ps1`，另含仓库根 `dev.ps1` / `dev.sh`）
 
 | 脚本 | 行数 | 状态 | 调用方 / 出处 |
 |---|---|---|---|
@@ -30,21 +30,22 @@
 | `backup-common.sh` | 85 | 活跃·库文件 | 被 `backup.sh`/`backup-incremental.sh`/`restore.sh`/`restore-local.sh` source |
 | `docker-cmd.sh` | 13 | 活跃·库文件（2026-09-17 新增） | 被 `backup-common.sh`、`migrate.sh`、`upgrade.sh` source（S-5：`$DOCKER` 前缀统一实现） |
 | `restore.sh` | 77 | 活跃·常规运维 | README.md:85、DEPLOY.md:258 |
-| `restore-local.sh` | 106 | 活跃·开发辅助（2026-09-22 新增） | 把生产备份导入本地/裸 PostgreSQL（DBngin / WSL 直连）；DEPLOY.md「九」；详见 §2.15 |
+| `restore-local.sh` | 106 | 活跃·开发辅助（2026-09-22 新增） | 把生产备份导入本地/裸 PostgreSQL（DBngin 等非 Docker 实例）；DEPLOY.md「九」；详见 §2.15 |
 | `restore-drill.sh` | 143 | 活跃·常规运维（2026-09-27 新增） | P2-5 恢复演练：导入独立临时库、执行 Alembic、校验关键计数并写 `backups/restore_drills/latest.json`；详见 §2.16 |
 | `notify.sh` | 27 | 活跃·库依赖 | `backup-common.sh:45-49`、`upgrade.sh:161`（升级末尾有 fail-open 步骤失败时） |
 | `install-cron.sh` | 27 | 活跃·一次性安装 | RELEASE.md:385 |
 | `disk-usage.sh` | 127 | 活跃·排障工具 | DEPLOY.md 附「文件与磁盘」（磁盘排查双视角判据） |
 | `swap-manager.sh` | 199 | 活跃·排障工具 | RELEASE.md:434 |
 | `setup-docker-mirror.sh` | 59 | 活跃·部署前配置 | DEPLOY.md:198,203、RELEASE.md:964 |
-| `test.sh` | 126 | 活跃·开发辅助（2026-09-21 新增） | 后端测试统一入口（WSL/Linux/macOS）：`--workers N` 并行、`--prune` 回收残留；AGENTS.md「常用命令」 |
-| `test.ps1` | 105 | 活跃·开发辅助（2026-09-21 新增） | Windows 侧同上（`-Workers` / `-Prune -Yes`）；按 `.codebuddy/rules/pwsh7.md` 以 **pwsh 7** 调用、文件 UTF-8 无 BOM |
-| `e2e.sh` | 159 | 活跃·开发辅助（2026-09-22 新增） | 端到端测试编排（起独立 E2E 栈 + Playwright）；详见 §2.13 |
-| `e2e.ps1` | 167 | 活跃·开发辅助（2026-09-22 新增） | Windows 侧同上（`-Headed` / `-Keep` / `-PlaywrightArgs`）；详见 §2.13 |
+| `test.sh` | 127 | 活跃·开发辅助（2026-09-21 新增） | 后端测试统一入口（Linux/macOS）：`--workers N` 并行、`--prune` 回收残留；AGENTS.md「常用命令」 |
+| `test.ps1` | 98 | 活跃·开发辅助（2026-09-21 新增） | Windows 侧同上（`-Workers` / `-Prune -Yes`）；按 `.codebuddy/rules/pwsh7.md` 以 **pwsh 7** 调用、文件 UTF-8 无 BOM |
+| `e2e.sh` | 160 | 活跃·开发辅助（2026-09-22 新增） | 端到端测试编排（起独立 E2E 栈 + Playwright）；详见 §2.13 |
+| `e2e.ps1` | 169 | 活跃·开发辅助（2026-09-22 新增） | Windows 侧同上（`-Headed` / `-Keep` / `-PlaywrightArgs`）；详见 §2.13 |
 | `clean.sh` | 104 | 活跃·开发辅助（2026-09-22 新增） | 本地垃圾清理（默认预演，`--apply` 执行）；详见 §2.14 |
 | `clean.ps1` | 115 | 活跃·开发辅助（2026-09-22 新增） | Windows 侧同上（`-Apply`）；详见 §2.14 |
+| `port-utils.ps1` | 47 | 活跃·库文件（PowerShell 端口探测） | 被 `dev.ps1`、`scripts/test.ps1`、`scripts/e2e.ps1` 点源引用（TCP 监听检测与端口占用 PID 查询） |
 
-### 1.2 后端脚本 `backend/scripts/`（23 个，含 P0-4 / P1-5 两个性能基准脚本与批次 E 的差分工具）
+### 1.2 后端脚本 `backend/scripts/`（27 个 `.py`，含迁移、回填、数据治理、性能基准与契约/安全校验工具）
 
 > 2026-09-17 审计修复后：删除 `migrate_from_insight2.py`（已失效，见 §4.1）与 `seed_knowledge.py`（已并入 `knowledge_data.py`，见 §4.2 M-1）；新增 `_common.py`（一次性脚本公共助手，见 §4.2 M-2）。2026-09-19 新增 `backfill_retest_src_report.py`（结论优化配套回填，已写入升级流程）。
 
@@ -54,7 +55,7 @@
 | `backfill_retest.py` | 47 | 活跃·发布流程 | `upgrade.sh:128`（每次升级自动执行）；已改用 `_common.run`（M-2） |
 | `backfill_report_mandays.py` | 85 | 活跃·发布流程 | `upgrade.sh`（每次升级自动执行，失败不阻断但汇总告警）；重算历史报告实际人天并刷新关联工单（幂等、`--dry-run`） |
 | `sync_knowledge_templates.py` | 154 | 活跃·常规运维 | USER_GUIDE.md:251-257、RELEASE.md:166 |
-| `seed_dev_data.py` | 582 | 活跃·开发辅助 | RELEASE.md:706 |
+| `seed_dev_data.py` | 634 | 活跃·开发辅助 | RELEASE.md:706 |
 | `knowledge_data.py` | 42 | 活跃·共享模块 | 被 `seed_dev_data.py` 导入（模板库数据唯一加载实现） |
 | `_common.py` | 86 | 活跃·共享模块（2026-09-17 新增） | 被 6 个一次性脚本导入（`bootstrap` / `dry_run_flag` / `save_backup` / `run`）；2026-09-18 修正 `save_backup` 落盘目录为 `settings.storage_sub("backups")`（延迟导入 settings） |
 | `_check_imports.py` | 97 | 活跃·开发辅助（2026-09-19 新增） | 静态校验 `scripts/*.py` 对 app 模块的引用是否仍有效（`from app.x import y` 与「模块别名.属性」两类），可 `python -m scripts._check_imports` 自检；守卫 `tests/test_source_guard.py::test_scripts_app_references_resolve`。起因：`backfill_retest.py` 在批次 D 重构后导入断链，脚本不参与测试收集故 CI 未发现 |
@@ -68,10 +69,14 @@
 | `fix_retest_title_html.py` | 78 | 一次性（2026-09-19 安全整改） | RELEASE.md `[2.18.1]` 安全条款；转义存量复测记录标题（HTML 注入）并按新口径重算 `vulns.retest_html`（幂等：只处理含 `<`/`>` 的标题） |
 | `probe_api.py` | 110 | 活跃·开发辅助（2026-09-21 新增） | AGENTS.md「验收口径·接口探针」（本地 / 容器 / CI 共用一份口径）；详见 §3.12 |
 | `prune_test_schemas.py` | 99 | 活跃·开发辅助（2026-09-21 新增） | `scripts/test.sh --prune` / `test.ps1 -Prune`；详见 §3.14 |
-| `check_api_contract.py` | 216 | 活跃·开发辅助（2026-09-22 新增） | 前后端契约检查（OpenAPI ↔ `src/types/index.ts`）；`.githooks/pre-push` 与 AGENTS.md「常用命令」；详见 §3.13 |
+| `check_api_contract.py` | 215 | 活跃·开发辅助（2026-09-22 新增） | 前后端契约检查（OpenAPI ↔ `src/types/index.ts`）；`.githooks/pre-push` 与 AGENTS.md「常用命令」；详见 §3.13 |
 | `benchmark_lists.py` | — | 活跃·开发辅助（2026-09-26 补登） | 列表查询性能基准（独立 schema 造数 + P50/P95 + `EXPLAIN`），P0-4 配套；详见 §3.15 |
 | `bench_import.py` | 157 | 活跃·开发辅助（2026-09-26 新增） | 导入解析性能基准（20 份上限口径的耗时 / 内存 / 磁盘峰值），P1-5 配套；详见 §3.16 |
-| `diff_docx_reader.py` | — | 活跃·开发辅助（2026-10-01 新增） | DOCX 解析差分对照（legacy vs 候选 reader 的 kind/meta/records/图片 sha256 逐项比对），批次 E-2 配套；详见 §3.18 |
+| `diff_docx_reader.py` | 177 | 活跃·开发辅助（2026-10-01 新增） | DOCX 解析差分对照（legacy vs 候选 reader 的 kind/meta/records/图片 sha256 逐项比对），批次 E-2 配套；详见 §3.18 |
+| `assign_random_avatars.py` | 127 | 一次性（已收尾） | 为历史未设置头像的账号随机分配内置预设头像（幂等，仅处理空头像） |
+| `backfill_asset_groups.py` | 145 | 一次性（已收尾） | 存量资产按 `department` 匹配/创建组织分组并回填 `group_id`（幂等，`--dry-run` 可预演） |
+| `backfill_plan_retest_failed.py` | 116 | 一次性（历史纠偏） | 按工单级口径重算「复测中/复测未通过」工单并列出异常绕过数据（§3.7.1；注意：复测严格批次化后的当前轮闭环以 `round.target_vul_ids` 为准，本脚本属批次化前的历史一次性工具） |
+| `check_duplicate_user_emails.py` | 51 | 活跃·常规运维（升级前置检查） | 邮箱唯一索引上线前扫描重复非空邮箱（只读，重复时非零退出） |
 
 ### 1.3 依赖矩阵
 
@@ -81,7 +86,7 @@
 | `rsync` | `backup.sh:19`、`backup-incremental.sh:18` |
 | `sha256sum` | `backup.sh:20`、`backup-incremental.sh:19`、`backup-common.sh:76` |
 | `zstd`（备份侧可选 / **恢复侧必需**） | `backup-common.sh:25`（备份机缺失时自动回退 gzip，仅提示变慢）；但 `restore.sh` / `restore-local.sh` 解压 `.zst` 产物时**必须**存在，否则直接失败（无回退路径，2026-09-22 校正口径） |
-| `psql`（客户端） | `restore-local.sh`（本地/裸 PG 恢复：DBngin 自带 16.14、WSL-Kali 18.1 均已实测可用）；`restore-drill.sh`（导入与计数校验） |
+| `psql`（客户端） | `restore-local.sh`（本地/裸 PG 恢复，使用 DBngin 自带或本机安装的 psql 16）；`restore-drill.sh`（导入与计数校验，部署服务器侧执行） |
 | `dropdb` / `createdb` | `restore-drill.sh`（重建独立演练库；不触碰业务库） |
 | `backend/.venv` + `python3` | `restore-drill.sh`（执行 Alembic 迁移、写 JSON 演练报告） |
 | `flock` | `backup-common.sh:53`（缺失直接 `die`） |
@@ -148,7 +153,7 @@
 - **用途**：从迁移锚点（`storage.tar.*`）或差异快照（`storage/` 目录）恢复；兼容历史 `.gz` 产物。
 - **调用**：`bash scripts/restore.sh <备份目录>`（如 `backups/anchors/2026/09/20260901_030001`），缺参即报错退出（20 行）。
 - **依赖**：`.env`、`docker`、**`zstd`（解压 `.zst` 产物时必需，见 §1.3）**；快照目录为 root 所有，故强制以 root 执行（11-13 行）。
-- **边界**：目标只能是 **compose 栈内的 postgres 容器**（`docker compose exec postgres`）；要把备份写入非容器库（本地 DBngin / WSL 直连）用 §2.15 的 `restore-local.sh`。
+- **边界**：目标只能是 **compose 栈内的 postgres 容器**（`docker compose exec postgres`）；要把备份写入非容器库（本地 DBngin 等裸 PostgreSQL 实例）用 §2.15 的 `restore-local.sh`（Linux/macOS 侧执行 bash 脚本）或按 `DEPLOY.md` 第九节用 Windows PowerShell 原生 psql 导入。
 - **执行场景**：更换 VPS、灾难恢复、整库回退（DEPLOY.md:249-271 六、更换 VPS）。
 - **破坏性**：会 `docker compose down`、`DROP SCHEMA public CASCADE; CREATE SCHEMA public;`（46、57 行）——**目标库现有数据全部清除**。
 - **收尾提示**：脚本末尾要求恢复后先执行 `bash scripts/migrate.sh`（77 行）。
@@ -244,7 +249,7 @@
 ### 2.15 `restore-local.sh` — 本地/裸 PG 数据恢复（活跃·开发辅助）
 
 - **用途**：把备份产物（迁移锚点 `db.sql.zst|gz` + `storage.tar.*`／差异快照 `storage/`）导入**非 Docker** 的
-  PostgreSQL（本地 DBngin、WSL 里直连的宿主库、任意可达库），供开发/复现用；`restore.sh` 的「去 docker」版本。
+  PostgreSQL（本机 DBngin 实例或其他非容器 PostgreSQL 实例），供开发/复现用；`restore.sh` 的「去 docker」版本（在 Linux/macOS 上运行）。
 - **调用**：`bash scripts/restore-local.sh <备份目录>`，`-h` 查看用法。参数：
   `--dsn <url>`（默认 `$VP_RESTORE_DSN`，否则由 `--host/--port/--user/--db` 组装，用户默认取 `.env` 的 `POSTGRES_USER`）、
   `--storage-dir <dir>`（可选，同时解包 storage；默认跳过，因归档常为 GB 级）、`--yes`。
@@ -252,10 +257,7 @@
 - **破坏性**：`DROP SCHEMA public CASCADE`，目标库现有数据全部清除。
 - **安全守卫**（对齐 SCRIPTS.md §5.4 与 `seed_dev_data.py::_assert_dev_database` 的回环判据）：DSN 主机不是
   `127.0.0.1` / `localhost` / `::1` 时必须显式 `--yes`，避免误清同名远程库；口令经 `PGPASSWORD` 传入，日志中 DSN 密码已打码。
-- **实测**：2026-09-22 在 WSL-Kali（`networkingMode=mirrored`，`zstd 1.5.7` + `psql 18.1`）对本地 DBngin 执行
-  `restore-local.sh backups/anchors/2026/09/20260910_101126 --dsn postgresql://vulnplatform@127.0.0.1:5432/<临时库>`：
-  **1.3 s 完成**，落库后 30 张表 / 261 漏洞 / 108 报告 / `alembic_version=d6e7f8a9b0c1`，与备份一致；随后 `scripts.migrate`
-  补齐 5 个迁移到 head。现场操作步骤见 `docs/DEPLOY.md`「九、把生产备份导入本地开发库」。
+- **Windows 本机说明**：本机开发环境为 Windows 原生 + DBngin，不在 WSL 中运行该脚本；Windows 导入请直接按 `docs/DEPLOY.md` 第九节执行 PowerShell 原生 psql 流程（步骤与脚本完全等价）。
 
 ### 2.16 `restore-drill.sh` — 备份恢复演练（活跃·常规运维）
 
@@ -356,10 +358,10 @@ bash scripts/restore-drill.sh backups/anchors/2026/09/<时间戳>
 - **产物**：`storage/backups/plan_retest_state_<时间戳>.json`。
 - **调用出处**：RELEASE.md:65（v2.17.1 工单级复测口径修复）。
 
-### 3.7.1 `backfill_plan_retest_failed.py` — 工单复测未通过补记（一次性）
+### 3.7.1 `backfill_plan_retest_failed.py` — 工单复测状态纠偏（一次性）
 
-- **用途**：按当前工单级口径重算仍为「复测中」的工单；全部漏洞已形成复测结论且仍有未闭环项时补记为「复测未通过(65)」，
-  全部闭环时同步进入「复测完成(60)」。
+- **用途**：按当前工单级口径重算「复测中 / 复测未通过」工单；全部漏洞已形成复测结论且仍有未闭环项时补记为「复测未通过(65)」，
+  全部闭环时同步进入「复测完成(60)」；「复测未通过但仍有漏洞复测中」的历史绕过数据仅列出告警，供人工确认。
 - **调用**：`python -m scripts.backfill_plan_retest_failed [--dry-run]`。
 - **依赖**：`vul_service.sync_plan_retest_state`（与在线业务共用唯一判定实现）。
 - **幂等性**：是；默认先备份到 `storage/backups/plan_retest_failed_<时间戳>.json`。

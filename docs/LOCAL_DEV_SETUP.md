@@ -70,11 +70,11 @@ redis-cli -p 16379 ping   # 期望 PONG
 ```bash
 # 一键开发（自动预检 5432/16379、解析 .env 凭据；前端 27014 / 后端 27015）
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\dev.ps1    # Windows（一律 pwsh 7，见 .codebuddy/rules/pwsh7.md）
-bash dev.sh                                            # Linux / macOS / WSL
+bash dev.sh                                            # Linux / macOS
 
 # 全量测试（统一入口）：自动连 vulnplatform_test、按进程独占 schema、处理受管终端删除守卫，见第四节
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1   # Windows（-Workers 4 并行 / -Prune -Yes 回收残留）
-bash scripts/test.sh                                          # WSL / Linux / macOS（--workers 4 / --prune --yes）
+bash scripts/test.sh                                          # Linux / macOS（--workers 4 / --prune --yes）
 ```
 
 - **dev 脚本口径**：`VP_DATABASE_URL=postgresql+asyncpg://vulnplatform:<密码>@127.0.0.1:5432/vulnplatform`，
@@ -82,9 +82,9 @@ bash scripts/test.sh                                          # WSL / Linux / ma
   `VP_DISABLE_QUEUE=1`（后台任务在 API 进程内执行，无需另开 arq worker，热重载友好）。
 - **启动前自动迁移**：`dev.ps1` / `dev.sh` 会在启动 API 前执行 `python -m scripts.migrate`。不要先单独启动 API 让
   `create_all` 建新表，否则可能形成「表已存在、Alembic 版本落后」的混合状态，导致新列查询 500 且后续迁移冲突。
-- **测试口径**：conftest 优先读外部 `VP_DATABASE_URL`（CI services 容器兼容），否则从根 `.env`
-  派生 `vulnplatform_test`；**目标库必须以 `_test` 结尾**，否则拒绝启动（session fixture 会整库
-  `DROP SCHEMA public CASCADE`，护栏防止误清开发/生产库）。
+- **测试口径**：conftest 优先读外部 `VP_DATABASE_URL`，否则从根 `.env` 的 `POSTGRES_USER` /
+  `POSTGRES_PASSWORD` 派生 `vulnplatform_test`；**目标库名必须以 `_test`（或 `_test_<后缀>`）结尾**，
+  否则拒绝启动（每个测试进程只在自己的 `test_<pid>[_gwN]` 独立 schema 内 `DROP ... CASCADE` 重建，护栏防止误清开发/生产库）。
 
 ## 三、常见问题
 
@@ -98,7 +98,7 @@ bash scripts/test.sh                                          # WSL / Linux / ma
 | 密码更换后连不上 | `.env` 的 `POSTGRES_PASSWORD` 与 DBngin 角色密码不一致；用 `ALTER ROLE vulnplatform WITH PASSWORD '...'` 对齐 |
 | 密码含 URL 特殊字符 | `@ : / # ?` 等字符在 DSN 中需 URL 编码（当前 `.env` 密码为 URL 安全字符，无需处理） |
 | 5432/16379 被占用 | 生产 `docker-compose.yml` 的 postgres/redis 不映射宿主端口，通常是本机其它服务；换端口需同步改 dev/test/e2e 脚本、默认 `VP_REDIS_URL` 与文档 |
-| 与 WSL-Kali 部署验证并存 | 两者无端口冲突（compose 只暴露 27012）；DBngin 服务与容器可同时运行 |
+| 本机另有 Docker Compose 栈在运行 | compose 只对外暴露前端 `27012`，postgres/redis 不映射宿主端口，与 DBngin（5432/16379）和 dev 栈（27014/27015）无端口冲突 |
 
 ## 四、测试与事件循环（pytest-asyncio，改动必读）
 
@@ -179,23 +179,19 @@ CODEBUDDY_SAFE_DELETE_ENABLED=0 .venv/Scripts/python.exe -m pytest \
 > 或后端（门禁不能再依赖"我知道该看哪里"）；③ 发布频率 > 1 次/周，本机门禁成为节奏瓶颈；④ 需要「合入即验证」的
 > 多人协作模式（如引入外部贡献者）。
 
-若将来需要在**无 DBngin 的机器**上跑测试（例如临时流水线或他人接手），用 services 容器提供同版本服务即可 ——
-conftest 只认 `VP_DATABASE_URL` 环境变量，零改动兼容：
+若协作者本机不便安装 DBngin（例如另一台机器临时开发），可在装有 Docker 的本机上用临时容器提供同版本 PG/Redis（**不要用 `docker compose up -d postgres`**——仓库 compose 的 postgres 不映射宿主端口），然后显式指定 DSN 给测试脚本：
 
-```yaml
-services:
-  postgres:
-    image: postgres:16-alpine
-    env: { POSTGRES_USER: vulnplatform, POSTGRES_PASSWORD: test, POSTGRES_DB: vulnplatform_test }
-    ports: ["5432:5432"]
-  redis:
-    image: redis:7-alpine
-    ports: ["16379:6379"]
-env:
-  VP_DATABASE_URL: postgresql+asyncpg://vulnplatform:test@127.0.0.1:5432/vulnplatform_test
-  VP_REDIS_URL: redis://127.0.0.1:16379/0
+```powershell
+# 在任意临时目录启动一次性数据库容器（用毕 docker rm -f 清理）
+docker run -d --name talos-dev-pg -e POSTGRES_USER=vulnplatform -e POSTGRES_PASSWORD=test `
+  -e POSTGRES_DB=vulnplatform_test -p 5432:5432 postgres:16-alpine
+docker run -d --name talos-dev-redis -p 16379:6379 redis:7-alpine
+
+# 本机跑测试（库名带 _test 后缀即可通过 conftest 安全护栏）
+$env:VP_DATABASE_URL = "postgresql+asyncpg://vulnplatform:test@127.0.0.1:5432/vulnplatform_test"
+$env:VP_REDIS_URL = "redis://127.0.0.1:16379/0"
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1 -Workers 4
 ```
-
 ## 六、端到端测试（E2E）环境
 
 **一次性前置**：
@@ -214,7 +210,7 @@ env:
 
 ```bash
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\e2e.ps1   # Windows（-Headed / -Keep）
-bash scripts/e2e.sh                                              # WSL / Linux / macOS
+bash scripts/e2e.sh                                              # Linux / macOS
 ```
 
 脚本会自动完成：迁移 + 重置种子（`seed_dev_data --reset`）→ 起 api(`27016`) → 起前端(`27017`，代理指向 `27016`)

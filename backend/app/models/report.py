@@ -35,6 +35,11 @@ class Report(Base):
     testing_plan_id: Mapped[int | None] = mapped_column(
         ForeignKey("testing_plans.id"), nullable=True, index=True,
     )
+    # 复测报告所属轮次（初测报告为 NULL）；round_id 对应轮次结束后 snapshot_frozen=True 冻结
+    round_id: Mapped[int | None] = mapped_column(
+        ForeignKey("testing_plan_retest_rounds.id", ondelete="SET NULL"), nullable=True, index=True,
+    )
+    snapshot_frozen: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     # 报告由 Word 导入自动创建时记录来源批次；删除报告后 ImportBatch 仍保留查重指纹。
     source_import_batch_id: Mapped[int | None] = mapped_column(
         ForeignKey("import_batches.id", ondelete="SET NULL"), nullable=True, index=True,

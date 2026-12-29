@@ -82,16 +82,16 @@ Python 3.14，但 Docker / 生产升级尚未启动，详见第六节。只有�
 
 | 文档 | 当前作用 | 状态 / 待处理 |
 |---|---|---|
-| `docs/RELEASE.md` | 版本、变更、事故修复的唯一历史真相源 | 已更新至 2.21.0（P0 / P1 批次） |
-| `docs/ROADMAP.md` | 下一阶段规划唯一真相源 | 2026-09-30 追加批次 E（性能与数据访问底座）规划；2026-10-05 追加公网 IPv4 HTTPS + SafeLine WAF 暂缓方案（当前维持白名单访问，不启动实施）；P2-1 / P2-4 / P2-5 仍为当前批次，未排期项集中归档 |
-| `docs/USER_GUIDE.md` | 最终用户功能说明 | 已按 2.21.0 校订（SLA、待办、模板中心、开放 API 等） |
-| `docs/DEPLOY.md` | 部署、升级、备份、恢复、排障 | 已补健康探针、任务恢复与现有备份 / 恢复脚本说明；RPO / RTO 与恢复演练归入 P2-5 |
-| `docs/LOCAL_DEV_SETUP.md` | 本机 DBngin、测试、E2E 环境 | 与当前测试隔离方案一致 |
-| `docs/SCRIPTS.md` | 脚本唯一登记处 | 已登记 `benchmark_lists.py`、`enable_trgm_indexes.py` 与 `restore-drill.sh` |
-| `docs/OPEN_API_GUIDE.md` | PAT 开放 API 使用指南 | 已覆盖 2.21.0 的 scope、幂等、游标、限流与版本策略；P2-1 落地时需补数据 scope 边界说明 |
-
----
-
+| `AGENTS.md` | 仓库规范唯一入口（命令、编码规范、门禁、文档治理） | 持续维护 |
+| `docs/RELEASE.md` | 版本、变更、事故修复的唯一历史真相源 | 按发布滚动更新（历史条目不改写） |
+| `docs/ROADMAP.md` | 下一阶段规划唯一真相源 | 本文档；未排期项集中归档于「已取消 / 暂缓」 |
+| `docs/USER_GUIDE.md` | 最终用户功能说明 | 已按复测批次化与就地编辑收口更新 |
+| `docs/DESIGN_SYSTEM.md` | 视觉与交互唯一详细执行规范 | 现行有效；早期任务型 `UI_OPTIMIZATION_MR_SPEC.md` 闭环后已移除并归并至此 |
+| `docs/DEPLOY.md` | 部署、升级、备份、恢复、排障 | §九 本地导入改为纯 Windows PowerShell 原生流程，已移除 WSL-Kali 依赖 |
+| `docs/LOCAL_DEV_SETUP.md` | 本机 DBngin、测试、E2E 环境 | 与 Windows 原生开发 + DBngin 主环境一致 |
+| `docs/SCRIPTS.md` | 脚本唯一登记处 | 与 `scripts/` 和 `backend/scripts/` 实际清单核对维护 |
+| `docs/OPEN_API_GUIDE.md` | PAT 开放 API 使用指南 | 已校订数据范围过滤与工单进入复测的批次约束 |
+| `docs/VULN_TYPE_TAXONOMY.md` | 漏洞类型字典与 OWASP 映射参考 | 长期参考文档（非 `docs/` 八篇主手册之一，按业务需要同步） |
 ## 三、优先级与建议发布序列
 
 | 发布批次 | 建议版本 | 目标 | 退出条件 |
@@ -550,7 +550,7 @@ Python 3.14，但 Docker / 生产升级尚未启动，详见第六节。只有�
 | 图片鉴权引用查询随数据量放大 | 中 | 报告页图片多时接口延迟明显上升 | 批次 E-1.1：`image_refs` 反向索引或 trgm 补列；改前先留 EXPLAIN 基线 | `api/images.py` |
 | 文档解析器替换造成导入行为偏差 | 高（仅当实施时） | 差分用例出现字段 / 图片不一致，或报告被误判为模板 | 批次 E-2：影子实现 + python-docx oracle 差分 + `VP_DOCX_READER` 开关；差分未全绿不得切换 | `docx_parser`、导入链路 |
 | Python 3.14 升级缺少关键 wheel 或依赖失效 | 中（仅当实施时） | 容器构建失败、认证异常或解析依赖不可用 | 批次 E-5：升级前核查 `asyncpg` 等 C 扩展 wheel；`passlib` 迁移已完成；全量门禁 + E2E | `backend/Dockerfile`、`core/security.py` |
-| `test_api_p1.py` 用例顺序相关偶发失败 | 低 | 模块单跑稳定失败、全量并行通过（`test_message_center_and_todos`） | 已用回退验证排除与批次 E 相关；需单独定位是测试假设过强还是 `/todos` 分组真实缺陷 | 测试与待办模块 |
+| 历史偶发测试假设问题（`test_api_p1.py`） | 低 | 历史记录，当前全量并行与串行均通过 | 如再次复现单独提缺陷定位，不阻塞当前批次 | 测试模块 |
 
 ---
 

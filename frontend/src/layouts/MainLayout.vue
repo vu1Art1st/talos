@@ -164,7 +164,7 @@
         <div class="max-w-[1920px] mx-auto w-full h-full">
           <!-- 视图多为多根节点（Fragment），transition 需单元素根，故用带 key 的 div 包裹 -->
           <router-view v-slot="{ Component, route: r }">
-            <div :key="r.name as string" class="h-full">
+            <div :key="r.fullPath" class="h-full">
               <component :is="Component" />
             </div>
           </router-view>

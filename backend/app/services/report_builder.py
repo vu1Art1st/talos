@@ -747,10 +747,11 @@ def _set_summary_first_para(para: Paragraph, company: str, system_name: str) -> 
 
 def _fill_summary(doc: Document, meta: dict, vulns: list[dict]) -> None:
     """重写「风险问题汇总」统计段落与汇总表。"""
+    is_retest_report = bool(meta.get("is_retest"))
     counts = {"超危": 0, "高危": 0, "中危": 0, "低危": 0}
     for v in vulns:
-        # 统计段仅计入未闭环漏洞；已修复 / 已忽略不参与等级计数
-        if v.get("status") in (VulStatus.FIXED, VulStatus.IGNORED):
+        # 初测报告为出具快照：全部按未修复统计；复测报告只计入未闭环漏洞
+        if is_retest_report and v.get("status") in (VulStatus.FIXED, VulStatus.IGNORED):
             continue
         label = VUL_LEVEL_EXPORT.get(v.get("level"))
         if label in counts:
@@ -776,9 +777,12 @@ def _fill_summary(doc: Document, meta: dict, vulns: list[dict]) -> None:
         row = _clone_row(table, sample)
         # 初测报告不展示「修复中」：关联报告后的自动流转仅是内部流程口径，
         # 对外交付的初测报告统一显示「未修复」（复测报告维持原状态名）
-        status_name = VUL_STATUS.get(v.get("status"), "-")
-        if v.get("status") == VulStatus.FIXING and not meta.get("is_retest"):
+        if not meta.get("is_retest"):
             status_name = "未修复"
+        elif v.get("status") == VulStatus.FIXING and v.get("is_retest"):
+            status_name = "复测未通过"
+        else:
+            status_name = v.get("display_status_label") or VUL_STATUS.get(v.get("status"), "-")
         values = [
             VUL_LEVEL_EXPORT.get(v.get("level"), "-"),
             VUL_TYPE.get(v.get("vul_type"), "其他"),
@@ -793,10 +797,10 @@ def _fill_summary(doc: Document, meta: dict, vulns: list[dict]) -> None:
             for run in row.cells[0].paragraphs[0].runs:
                 run.font.color.rgb = color
         # 已修复漏洞状态列显示为绿色
-        if v.get("status") == VulStatus.FIXED:
+        if meta.get("is_retest") and v.get("status") == VulStatus.FIXED:
             for run in row.cells[3].paragraphs[0].runs:
                 run.font.color.rgb = FIXED_STATUS_COLOR
-        elif v.get("status") == VulStatus.IGNORED:
+        elif meta.get("is_retest") and v.get("status") == VulStatus.IGNORED:
             for run in row.cells[3].paragraphs[0].runs:
                 run.font.color.rgb = IGNORED_STATUS_COLOR
     if not vulns:
@@ -852,24 +856,25 @@ def _append_details(
     for section in sections:
         vul = by_id.get(section.get("vul_id"))
         title = section.get("title") or "未命名章节"
-        retest = (vul or {}).get("retest_html", "")
+        retest = (vul or {}).get("retest_html", "") if is_retest_report else ""
         # 复测详情以漏洞字段为唯一权威：先剥离章节快照中历史内嵌的复测详情段（避免同一内容
         # 在正文尾部与复测面板重复），再在正文末尾统一追加一次，保证导出始终反映最新复测内容
         content_html = strip_embedded_retest(section.get("content_html", ""), retest)
         if vul is not None:
-            # 测试状态：按漏洞最新 is_retest 重写快照（复测未通过也属于复测）
-            state = "复测" if vul.get("is_retest") else "初测"
+            # 测试状态按报告快照类型：初测报告恒为「初测」，复测报告为「复测」
+            state = "复测" if is_retest_report else "初测"
             content_html = _TEST_STATE.sub(rf"\g<1>{state}", content_html)
             # 漏洞等级颜色与风险汇总一致、漏洞链接逐条编号另起一行（需求14）
             content_html = _color_vuln_levels(content_html)
             content_html = _number_vuln_urls(content_html)
             # 修复中且经历过复测 = 复测未通过打回，展示层区分（状态码不变）；
             # 初测报告中的修复中统一显示「未修复」（与汇总表口径一致，状态码不变）
-            status_name = VUL_STATUS.get(vul.get("status"), "-")
-            if vul.get("status") == VulStatus.FIXING and vul.get("is_retest"):
-                status_name = "复测未通过"
-            elif vul.get("status") == VulStatus.FIXING and not is_retest_report:
+            if not is_retest_report:
                 status_name = "未修复"
+            elif vul.get("status") == VulStatus.FIXING and vul.get("is_retest"):
+                status_name = "复测未通过"
+            else:
+                status_name = vul.get("display_status_label") or VUL_STATUS.get(vul.get("status"), "-")
             title = f"{title}（{status_name}）"
         doc.add_paragraph(title, style="Heading 3")
         body_start = len(doc.paragraphs)

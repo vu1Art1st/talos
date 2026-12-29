@@ -28,12 +28,16 @@ from app.schemas import (
     CompleteNoVulnOut,
     Page,
     PlanDashboardOut,
+    RetestBatchIn,
+    RetestBatchOut,
+    RetestBaselineCandidateOut,
     TestingPlanFilterOptionsOut,
     TestingPlanIn,
     TestingPlanLocateOut,
     TestingPlanOut,
     TestingPlanTesterOption,
     TestingPlanUpdateIn,
+    VoidRetestBatchIn,
 )
 from app.services import (
     plan_crud,
@@ -42,6 +46,9 @@ from app.services import (
     plan_query,
     plan_service,
     report_personnel,
+    report_snapshot,
+    retest_batch_service,
+    stats_cache,
     vul_service,
 )
 from app.services.audit_service import audit
@@ -624,32 +631,144 @@ async def complete_plan_no_vuln(
 async def attach_vulns_to_plan(
     row_id: int,
     body: dict,
-    user: User = Depends(require_perm("special:manage")),
+    user: User = Depends(require_any_perm("special:manage", "vuln:submit")),
     session: AsyncSession = Depends(get_session),
 ):
     """从漏洞库批量关联漏洞到当前测试计划（需求1）。
 
     属录入漏洞阶段：仅已认领该计划的账号可操作（管理员未认领不放行）；
-    已关联其他计划的漏洞会被转移至当前计划。
+    默认仅允许关联未归属其他工单的漏洞；显式 `transfer=true` 且同时认领源与目标工单时才允许转移，
+    并同步重算源与目标两个工单的统计与闭环状态。
     """
     row = await get_or_404(session, TestingPlan, row_id, "渗透测试工单不存在")
     if not plan_service.is_plan_claimant(user, row):
         raise HTTPException(403, "仅已认领该测试计划的账号可关联漏洞")
-    vul_ids = [int(i) for i in (body.get("vul_ids") or [])]
+    vul_ids = list(dict.fromkeys(int(i) for i in (body.get("vul_ids") or [])))
     if not vul_ids:
         raise HTTPException(400, "请选择要关联的漏洞")
     vulns = await vul_service.load_vulns_or_400(session, vul_ids)
+    old_plan_ids = {v.testing_plan_id for v in vulns if v.testing_plan_id not in (None, row_id)}
+    if old_plan_ids:
+        if body.get("transfer") is not True:
+            raise HTTPException(400, "所选漏洞已关联其他工单；如需跨工单转移请显式确认")
+        for old_pid in old_plan_ids:
+            old_plan = await session.get(TestingPlan, old_pid)
+            if old_plan is None or not plan_service.is_plan_claimant(user, old_plan):
+                raise HTTPException(403, "仅同时认领源工单和目标工单时，才可跨工单转移漏洞")
     for v in vulns:
         v.testing_plan_id = row_id
         v.source = 0  # 关联渗透测试工单后漏洞来源固定为「渗透测试工单」（展示层派生）
+        await session.flush()
+        from app.services import sla_service
+
+        sla_config = await sla_service.get_config(session)
+        sla_service.apply_to_vul(v, sla_config, await sla_service.load_policies(session))
+        vul_service.add_log(session, v, user, "关联至工单", row.system_name)
     # 已确认无漏洞（测试通过）的计划重新关联到漏洞时自动重开为「初测中」
     await plan_service.reopen_passed_plan(session, row_id)
     # 复测闭环重开：已「复测完成」的工单被关联未闭环漏洞时回退「复测中」
     await vul_service.sync_plan_retest_state(session, plan_ids=[row_id])
     await plan_service.refresh_stats(session, row_id)
+    for old_pid in old_plan_ids:
+        await plan_service.refresh_stats(session, old_pid)
+        await vul_service.sync_plan_retest_state(session, plan_ids=[old_pid])
     await session.commit()
     await session.refresh(row)
     return row
+
+
+@router.post("/testing-plans/{row_id}/retest-batches", response_model=RetestBatchOut)
+async def create_retest_batch(
+    row_id: int,
+    body: RetestBatchIn,
+    request: Request,
+    user: User = Depends(require_any_perm("special:manage", "report:manage")),
+    session: AsyncSession = Depends(get_session),
+):
+    """严格批次化：唯一开启新一轮复测的业务入口（可指定源报告生成复测报告）。"""
+    src_report = None
+    if body.src_report_id is not None:
+        src_report = await get_or_404(session, Report, body.src_report_id, "报告不存在")
+        if src_report.testing_plan_id is not None and src_report.testing_plan_id != row_id:
+            raise HTTPException(400, "源报告不属于当前工单")
+    elif body.target_vul_ids is None:
+        # 未指定子集时，若工单已有未发起复测的初测报告，优先按源报告生成复测报告
+        candidates = list((
+            await session.execute(
+                select(Report)
+                .where(Report.testing_plan_id == row_id)
+                .order_by(Report.create_time, Report.id)
+            )
+        ).scalars().all())
+        from app.services import plan_service as ps
+
+        non_retest = [r for r in candidates if not ps.is_retest_report_title(r.title)]
+        src_report = non_retest[0] if non_retest else None
+
+    round_row, retest_report, changed = await retest_batch_service.start_retest_batch(
+        session, row_id, user=user, target_vul_ids=body.target_vul_ids,
+        src_report=src_report,
+        source_label=(f"报告《{src_report.title}》发起复测" if src_report else "工单发起复测"),
+    )
+    await plan_service.refresh_mandays(session, row_id)
+    await session.commit()
+    stats_cache.invalidate()
+    await audit(session, request, "vuln_transition", user, {
+        "op": "start_retest_batch", "target": f"testing-plans/{row_id}",
+        "round_id": round_row.id, "round_no": round_row.round_no,
+        "vul_count": len(changed), "retest_report_id": retest_report.id if retest_report else None,
+    })
+    if changed:
+        plan_row = await session.get(TestingPlan, row_id)
+        await notify(
+            request.app, session, "vuln_transition",
+            title=f"{plan_row.system_name if plan_row else '工单'}（第 {round_row.round_no} 轮复测）",
+            **{"from": "未修复/修复中", "to": "复测中"},
+            operator=user.realname or user.username,
+        )
+    return RetestBatchOut(
+        round_id=round_row.id, round_no=round_row.round_no,
+        report_id=retest_report.id if retest_report else None,
+        report_title=retest_report.title if retest_report else "",
+        vul_ids=[v.id for v in changed],
+    )
+
+
+@router.get(
+    "/testing-plans/{row_id}/reports/{report_id}/retest-baseline-candidates",
+    response_model=list[RetestBaselineCandidateOut],
+)
+async def get_retest_baseline_candidates(
+    row_id: int,
+    report_id: int,
+    _: User = Depends(require_any_perm("special:manage", "report:manage")),
+    session: AsyncSession = Depends(get_session),
+):
+    """按指定源报告的快照返回发起复测的候选基准（分叉场景供弹窗展示源报告状态与当前实时状态对照）。"""
+    report = await get_or_404(session, Report, report_id, "报告不存在")
+    if report.testing_plan_id is not None and report.testing_plan_id != row_id:
+        raise HTTPException(400, "该报告不属于当前工单")
+    return await report_snapshot.build_source_baseline_candidates(session, report)
+
+
+@router.post("/testing-plans/{row_id}/retest-batches/current/void", response_model=dict)
+async def void_retest_batch(
+    row_id: int,
+    body: VoidRetestBatchIn,
+    request: Request,
+    user: User = Depends(require_any_perm("special:manage", "report:manage")),
+    session: AsyncSession = Depends(get_session),
+):
+    """作废尚无复测结论的当前进行中批次。"""
+    round_no = await retest_batch_service.void_current_batch(
+        session, row_id, reason=body.reason, user=user,
+    )
+    await session.commit()
+    stats_cache.invalidate()
+    await audit(session, request, "retest_batch_void", user, {
+        "target": f"testing-plans/{row_id}", "round_no": round_no, "reason": body.reason.strip(),
+    })
+    return {"msg": "已作废本轮复测", "round_no": round_no}
 
 
 @router.put("/testing-plans/{row_id}", response_model=TestingPlanOut)

@@ -290,6 +290,28 @@ describe('TestingPlanDashboard 工单看板', () => {
     wrapper.unmount()
   })
 
+  it('柱状图下不完整期遮罩不参与柱组，堆叠柱不会被挤离刻度中心', async () => {
+    const wrapper = mountDashboard()
+    await flushPromises()
+
+    const option = chartOptions.at(-1)
+    const series = (option?.series as Array<{
+      name: string
+      type?: string
+      stack?: string
+      markArea?: unknown
+    }> | undefined) ?? []
+    const overlay = series.find((item) => item.name === '__partial__')
+    expect(overlay, '存在不完整期时应挂载遮罩系列').toBeTruthy()
+    // 同分类下多个 bar 系列会按柱组平分带宽（即使 data 为空），柱心会偏离日期刻度
+    expect(overlay!.type).not.toBe('bar')
+    expect(overlay!.markArea).toBeTruthy()
+    const bars = series.filter((item) => item.type === 'bar')
+    expect(bars.length).toBeGreaterThan(0)
+    expect(bars.every((item) => item.stack === 'total')).toBe(true)
+    wrapper.unmount()
+  })
+
   it('空态展示重置筛选并清空当前条件', async () => {
     routeQuery.department = '数智化部'
     getMock.mockImplementation(async (url: string) => {

@@ -38,7 +38,7 @@
           <el-button link type="primary" @click="router.push(`/reports/${row.id}`)">编辑</el-button>
           <el-button v-if="row.testing_plan_id && !row.ticket_id" link type="primary"
                      @click="openBindPlan(row)">关联工单</el-button>
-          <el-button link type="warning" @click="retest(row.id)">复测</el-button>
+          <el-button v-if="row.testing_plan_id" link type="warning" @click="openRetestDialog(row)">发起复测</el-button>
           <el-popconfirm title="确认删除该报告？" @confirm="remove(row.id)">
             <template #reference><el-button link type="danger">删除</el-button></template>
           </el-popconfirm>
@@ -125,8 +125,8 @@
           <el-button size="small" type="primary" link @click="router.push(`/reports/${row.id}`)">编辑</el-button>
           <el-button v-if="row.testing_plan_id && !row.ticket_id" size="small" type="primary" link
                      @click="openBindPlan(row)">关联工单</el-button>
-          <el-button size="small" type="warning" link @click="retest(row.id)">
-            复测
+          <el-button v-if="row.testing_plan_id" size="small" type="warning" link @click="openRetestDialog(row)">
+            发起复测
           </el-button>
           <el-popconfirm title="确认删除该报告？" @confirm="remove(row.id)">
             <template #reference>
@@ -171,6 +171,10 @@
     </template>
   </el-dialog>
 
+  <StartRetestDialog
+    v-model:visible="retestDialogVisible" :plan-id="retestPlanId" :src-report-id="retestReportId"
+    @started="onRetestBatchStarted" @focus-current="onRetestBatchStarted"
+  />
   <el-dialog v-model="bindVisible" title="关联报告到渗透测试工单" width="480px"
              :close-on-click-modal="false">
     <div class="space-y-3">
@@ -200,6 +204,7 @@ import dayjs from 'dayjs'
 import client from '../api/client'
 import FilterToolbar from '../components/FilterToolbar.vue'
 import TlPagination from '../components/TlPagination.vue'
+import StartRetestDialog from '../components/StartRetestDialog.vue'
 import { useExportJobs } from '../composables/useExportJobs'
 import { useListPage } from '../composables/useListPage'
 import { useAuthStore } from '../stores/auth'
@@ -319,10 +324,19 @@ async function batchDownload() {
 
 
 
-async function retest(id: number) {
-  const { data } = await client.post(`/reports/${id}/retest`)
-  ElMessage.success('已发起复测，已自动生成复测报告')
-  router.push(`/reports/${data.id}`)
+const retestDialogVisible = ref(false)
+const retestPlanId = ref<number | null>(null)
+const retestReportId = ref<number | null>(null)
+
+function openRetestDialog(row: ReportListItem) {
+  retestPlanId.value = row.testing_plan_id ?? null
+  retestReportId.value = row.id
+  retestDialogVisible.value = true
+}
+
+async function onRetestBatchStarted() {
+  retestDialogVisible.value = false
+  await load()
 }
 
 async function createBlank() {

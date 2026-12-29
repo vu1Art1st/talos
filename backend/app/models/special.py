@@ -217,10 +217,22 @@ class TestingPlanRetestRound(Base):
         ForeignKey("reports.id", ondelete="SET NULL"), nullable=True, index=True,
     )  # 发起本轮的**源报告**（初测报告）ID：供报告维度判定「该报告是否已发起复测」
     round_no: Mapped[int] = mapped_column(Integer, default=1)
+    is_branch: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    target_vul_ids: Mapped[list | None] = mapped_column(JSON, default=list)
+    prev_status_map: Mapped[dict | None] = mapped_column(JSON, default=dict)
     start_time: Mapped[datetime] = mapped_column(DateTime, default=now)
     done_time: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     source: Mapped[str] = mapped_column(String(255), default="")  # 触发来源，如报告发起/手动流转
     creator_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+
+    __table_args__ = (
+        Index(
+            "uq_retest_round_active_plan",
+            "plan_id",
+            unique=True,
+            postgresql_where=text("done_time IS NULL"),
+        ),
+    )
 
     plan: Mapped[TestingPlan] = relationship(back_populates="retest_rounds")
 

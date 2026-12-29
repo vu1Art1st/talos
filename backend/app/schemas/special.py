@@ -69,6 +69,20 @@ class RetestRoundOut(BaseModel):
     done_time: datetime | None = None
     source: str = ""
     src_report_id: int | None = None  # 发起本轮的源报告（初测报告）ID
+    is_branch: bool = False
+    report_id: int | None = None
+    target_vul_ids: list[int] = Field(default_factory=list)
+    prev_status_map: dict = Field(default_factory=dict)
+
+    @field_validator("target_vul_ids", mode="before")
+    @classmethod
+    def _normalize_target_ids(_cls, value):
+        return list(value or [])
+
+    @field_validator("prev_status_map", mode="before")
+    @classmethod
+    def _normalize_prev_status_map(_cls, value):
+        return dict(value or {})
 
 
 class TestingPlanIn(BaseModel):

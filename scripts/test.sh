@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Talos 后端测试入口（PostgreSQL 单栈；本地、WSL、CI 共用）。
+# Talos 后端测试入口（PostgreSQL 单栈；本机开发与 Linux 测试环境共用）。
 #
 # 为什么需要它：跑测试有一串「记错就得到误导性结果」的必带项，本脚本把它们固化——
 #   1) 受管终端（WorkBuddy / CodeBuddy 沙箱）的删除守卫会打断 pytest 清理 basetemp，

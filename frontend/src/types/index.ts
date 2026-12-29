@@ -339,8 +339,11 @@ export interface VulnForm {
   cvss_sync_level: boolean
   /** 编辑态由服务端返回，保存时随 payload 回传 */
   id?: number
-  /** 编辑态可改漏洞状态（表单中展示为「漏洞状态」下拉） */
+  /** 编辑态服务端返回的状态（仅展示；状态流转走专门入口，表单不回写） */
   status?: number
+  /** 是否经历过复测；修复中 + true 时展示为「复测未通过」 */
+  is_retest?: boolean
+  testing_plan_id?: number | null
 }
 
 /** 专项行动整改工单 */
@@ -694,8 +697,21 @@ export interface RetestRecord {
   content_json?: unknown
   /** 复测结论（新增时可一并选择：复测未修复 / 已修复） */
   status?: number | null
+  round_id?: number | null
+  conclusion?: 'fixed' | 'unfixed' | null
+  revoked_at?: string | null
+  revoked_by_id?: number | null
+  revoke_reason?: string
   create_time?: string | null
   username?: string
+}
+
+export interface RetestBatchResult {
+  round_id: number
+  round_no: number
+  report_id?: number | null
+  report_title?: string
+  vul_ids: number[]
 }
 
 /** 远程检测（漏扫基线）工单 */
@@ -806,6 +822,9 @@ export interface Vuln {
   submitter_id?: number | null
   /** 当前用户是否可直接编辑（服务端按工单认领关系派生） */
   can_edit: boolean
+  can_retest?: boolean
+  retest_action?: 'submit' | 'revoke' | null
+  active_round_id?: number | null
   cvss_vector?: string | null
   score?: number
   fix_time?: string | null
@@ -843,11 +862,22 @@ export interface ApiErrorShape {
 /** 报告章节关联漏洞的即时状态（`GET /reports/{id}/vuln-states`） */
 export interface VulnState {
   vul_id: number
-  /** 漏洞状态码（接口必返，章节导航标签据此着色） */
+  /** 漏洞状态码（报告视角下为快照状态） */
   status: number
+  title?: string
+  layer?: number
+  retest_html?: string
+  display_status_label?: string
+  snapshot_frozen?: boolean
+  /** 是否经历过复测；修复中 + true 时展示为「复测未通过」 */
+  is_retest?: boolean
   vul_type?: number | null
   /** 等级：可空（未评级时下拉保持禁用，见章节表单的 disabled 判定） */
   level?: number | null
+  can_retest?: boolean
+  retest_action?: 'submit' | 'revoke' | null
+  active_round_id?: number | null
+  can_edit?: boolean
 }
 
 /** 透视表单元格（某等级在某部门的 计数 / 已修复 / 未修复） */
@@ -895,6 +925,8 @@ export interface Report {
   vul_total?: number
   /** 报告自身是否为复测报告（标题含「复测」） */
   is_retest?: boolean
+  round_id?: number | null
+  snapshot_frozen?: boolean
   testing_plan_id?: number | null
   source_import_batch_id?: number | null
   /** 报告维度复测状态（后端派生，`plan_service.retest_state_of`） */
@@ -1035,8 +1067,12 @@ export interface RetestRound {
   start_time?: string | null
   done_time?: string | null
   source?: string
-  /** 发起本轮的源报告（初测报告）ID；旧数据可能为空 */
+  /** 发起本轮的源报告 ID；旧数据可能为空 */
   src_report_id?: number | null
+  is_branch?: boolean
+  report_id?: number | null
+  target_vul_ids?: number[]
+  prev_status_map?: Record<string, number>
 }
 
 /** 工单统计聚合（`GET /testing-plans/stats`） */
@@ -1274,4 +1310,13 @@ export interface DashboardStats {
   ops?: OpsStats
   /** 统计生成时间（短 TTL 缓存），前端可展示"数据截至" */
   cached_at?: string
+}
+
+export interface RetestBaselineCandidate {
+  vul_id: number
+  title: string
+  baseline_status: number
+  baseline_status_label: string
+  baseline_is_retest: boolean
+  live_status: number
 }

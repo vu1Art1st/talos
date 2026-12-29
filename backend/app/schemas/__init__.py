@@ -73,10 +73,11 @@ from .asset import (
     PublicUrlItem,
 )
 from .vuln import (
+    RetestConclusionIn,
+    RetestRevokeIn,
     VulBatchDeleteIn,
     VulBatchIn,
     VulDelayIn,
-    VulFieldsIn,
     VulIn,
     VulImageUploadOut,
     VulLogOut,
@@ -137,8 +138,13 @@ from .report import (
     ReportSimilarityIn,
     ReportSimilarityOut,
     ReportVulnStateOut,
+    ReportVulnBatchCreateIn,
+    RetestBatchIn,
+    RetestBatchOut,
+    RetestBaselineCandidateOut,
     SectionIn,
     SectionOut,
+    VoidRetestBatchIn,
 )
 from .special import (
     CompleteNoVulnIn,
