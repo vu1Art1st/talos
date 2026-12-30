@@ -31,6 +31,33 @@ def test_queue_routing_light_vs_heavy():
     assert HeavyWorkerSettings.retry_jobs is False
 
 
+def test_arq_get_kwargs_reads_explicit_class_attributes_not_inheritance():
+    """守卫 ARQ `get_kwargs(cls)` 只读 `cls.__dict__` 的行为：
+
+    Worker 配置类中所有 ARQ 运行参数（尤其 redis_settings）必须直接声明在类体中，
+    不得仅通过继承传递 —— 否则生产容器会回退连 `localhost:6379` 并退出码 1 重启循环。
+    """
+    from arq.worker import get_kwargs
+
+    from app.workers.main import HeavyWorkerSettings, WorkerSettings
+
+    for cls in (WorkerSettings, HeavyWorkerSettings):
+        kwargs = get_kwargs(cls)
+        assert "redis_settings" in kwargs, f"{cls.__name__} 缺少直接声明的 redis_settings"
+        rs = kwargs["redis_settings"]
+        expected = settings.REDIS_URL
+        from urllib.parse import urlparse
+
+        u = urlparse(expected)
+        assert rs.host == (u.hostname or "localhost") and rs.port == (u.port or 6379), (
+            f"{cls.__name__} redis_settings 指向 {rs.host}:{rs.port}，与配置的 {expected} 不一致"
+        )
+        assert rs.conn_timeout > 0
+        assert kwargs["max_jobs"] > 0 and kwargs["job_timeout"] > 0
+        assert kwargs["health_check_interval"] > 0 and kwargs["health_check_key"]
+        assert kwargs.get("retry_jobs") is False
+
+
 @pytest.mark.asyncio
 async def test_parse_import_concurrent_claim_only_one_wins(client):
     """同一批次并发触发两次 parse_import_task，CAS 互斥保证只解析一次、不重复插入 ImportRecord。"""

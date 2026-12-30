@@ -461,11 +461,25 @@ class WorkerSettings:
 
 
 class HeavyWorkerSettings(WorkerSettings):
-    """重任务 Worker（`arq:queue:heavy`）：Word 解析与 DOCX 导出，独立并发池与心跳键。"""
+    """重任务 Worker（`arq:queue:heavy`）：Word 解析与 DOCX 导出，独立并发池与心跳键。
+
+    注意：ARQ `get_kwargs` 只读 `cls.__dict__`（**不读继承属性**），因此 `redis_settings`
+    等所有运行参数必须在本类中显式重复声明；若只继承不声明，ARQ 会回退到默认
+    `localhost:6379` 导致容器内连不上 Redis 而退出码 1 不断重启（v3.1.0 生产实测事故）。
+    """
 
     functions = list(HEAVY_TASK_FUNCS.values())
     queue_name = settings.QUEUE_NAME_HEAVY
     # 重任务 worker 不重复跑轻任务 cron（通知重投/清理/SLA 由轻任务 worker 负责）；
     # 重任务本身的退避重试由轻任务 worker 的 recover_tasks_task（run_due_tasks）统一兜底。
     cron_jobs = []
+    redis_settings = replace(
+        RedisSettings.from_dsn(settings.REDIS_URL),
+        conn_timeout=int(settings.REDIS_TIMEOUT),
+    )
+    max_jobs = 3
+    job_timeout = 600
+    health_check_interval = 30
     health_check_key = "arq:health-check:heavy"
+    max_tries = 1
+    retry_jobs = False
