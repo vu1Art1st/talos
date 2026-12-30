@@ -57,18 +57,19 @@ echo "[2/4] 清空旧数据并恢复数据库"
 $DOCKER compose exec -T postgres sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public;"' >/dev/null
 $DEC "$DB_FILE" | $DOCKER compose exec -T postgres sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 
-echo "[3/4] 启动 api 并恢复上传文件"
-$DOCKER compose up -d api
-# 等待 api 容器起来（storage 卷已挂载即可解包）
-sleep 3
+echo "[3/4] 恢复上传文件（一次性 migrate 容器挂载 storage 卷解包，避免边启动边覆盖）"
+# 独立 migrate 镜像自带 tar；通过 compose run --no-deps 挂载同一个 storage_data 卷，
+# 不拉起业务 api，待文件解包完成并跑完 Alembic 迁移后第 [4/4] 步才启动全量服务。
 if [ -n "$STORAGE_TAR" ]; then
   # 迁移锚点：单文件归档
   ST_DEC="$(decompress_for "$STORAGE_TAR")"
-  $ST_DEC "$STORAGE_TAR" | $DOCKER compose exec -T api sh -c 'tar xf - -C /app/storage'
+  $ST_DEC "$STORAGE_TAR" | $DOCKER compose run --rm -T --no-deps migrate sh -c 'tar xf - -C /app/storage'
 else
   # 差异快照：storage/ 目录（含硬链接，tar 打包后导入）
-  tar cf - -C "$STORAGE_DIR" . | $DOCKER compose exec -T api sh -c 'tar xf - -C /app/storage'
+  tar cf - -C "$STORAGE_DIR" . | $DOCKER compose run --rm -T --no-deps migrate sh -c 'tar xf - -C /app/storage'
 fi
+# 恢复完旧版本数据库后先推进到当前代码的 Alembic head，再启动业务服务
+$DOCKER compose run --rm migrate
 
 echo "[4/4] 拉起全部服务"
 $DOCKER compose up -d

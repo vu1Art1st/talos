@@ -1,6 +1,9 @@
 import logging
 import uuid
+import hashlib
+import os
 from io import BytesIO
+from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile
@@ -88,16 +91,41 @@ async def upload_docx(
 ):
     if not (file.filename or "").lower().endswith(".docx"):
         raise HTTPException(400, "仅支持 .docx 格式的 Word 文档")
-    data = await file.read()
-    if len(data) > MAX_UPLOAD_BYTES:
-        raise HTTPException(400, "文件大小不能超过 50MB")
-    # 校验魔术字节，防止伪造扩展名的非 ZIP/docx 文件进入解析流程
-    if not data.startswith(DOCX_MAGIC):
-        raise HTTPException(400, "文件内容不是有效的 .docx（Word）文档")
+    # 流式落盘并计算 SHA-256（避免 50MB 大文件一次性读入内存）：临时文件直接建在目标 storage
+    # 目录内（同卷原子 replace，避免系统 /tmp 与数据盘跨盘符 move 失败），确认非重复后原子改名。
+    sha = hashlib.sha256()
+    total = 0
+    first_chunk = b""
+    upload_dir = settings.storage_sub("uploads", "imports")
+    staging_path = upload_dir / f".staging_{uuid.uuid4().hex}.docx.part"
+    tmp_path = None
+    try:
+        with open(staging_path, "wb") as tmp:
+            tmp_path = str(staging_path)
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_UPLOAD_BYTES:
+                    raise HTTPException(400, "文件大小不能超过 50MB")
+                if not first_chunk:
+                    first_chunk = chunk[:8]
+                sha.update(chunk)
+                tmp.write(chunk)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        if total == 0 or not first_chunk.startswith(DOCX_MAGIC):
+            raise HTTPException(400, "文件内容不是有效的 .docx（Word）文档")
+    except Exception:
+        if tmp_path:
+            Path(tmp_path).unlink(missing_ok=True)
+        raise
 
-    file_hash = import_identity.sha256_bytes(data)
+    file_hash = sha.hexdigest()
     duplicate = await import_identity.find_duplicate_batch(session, file_sha256=file_hash)
     if duplicate is not None and not allow_duplicate:
+        Path(tmp_path).unlink(missing_ok=True)
         report = (
             await session.execute(
                 select(Report).where(Report.source_import_batch_id == duplicate.id).limit(1)
@@ -116,12 +144,14 @@ async def upload_docx(
         )
         raise HTTPException(409, detail.model_dump(mode="json"))
 
-    upload_dir = settings.storage_sub("uploads", "imports")
-    path = upload_dir / f"{uuid.uuid4().hex}.docx"
-    path.write_bytes(data)
+    rel_name = f"{uuid.uuid4().hex}.docx"
+    path = upload_dir / rel_name
+    Path(tmp_path).replace(path)
 
     batch = ImportBatch(
-        filename=file.filename, file_path=str(path), file_sha256=file_hash,
+        filename=file.filename,
+        file_path=f"uploads/imports/{rel_name}",
+        file_sha256=file_hash,
         duplicate_acknowledged=allow_duplicate, creator_id=user.id,
     )
     session.add(batch)
@@ -171,6 +201,7 @@ async def _confirm_one_batch(
         result = await import_service.confirm_batch_internal(
             session, batch, user,
             None, body.asset_id, None, body.testing_plan_id, body.allow_duplicate, tester_user_ids,
+            app=request.app,
         )
         if not result.replayed:  # 幂等重放不写审计（未产生新的业务变更）
             await audit(session, request, "import_confirm", user, {
@@ -592,6 +623,7 @@ async def confirm_batch(
         session, batch, user,
         body.record_ids, body.asset_id, body.report_id, body.testing_plan_id,
         body.allow_duplicate, body.tester_user_ids,
+        app=request.app,
     )
     if not result.replayed:
         await audit(session, request, "import_confirm", user, {

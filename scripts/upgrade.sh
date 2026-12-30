@@ -119,39 +119,45 @@ if [ -n "${BACKUP_PID}" ]; then
   fi
 fi
 
-# [4/5] 先迁移数据库结构（api 服务尚未启动，Alembic 先行）
-echo "[4/5] 数据库结构迁移"
-sudo bash scripts/migrate.sh
+# [4/5] 先停止旧业务容器再迁移：消除「旧代码在运行、新表结构已上线」的并发读写窗口
+echo "[4/5] 停止旧 api / worker 容器，执行数据库结构迁移"
+$DOCKER compose stop api worker worker-light 2>/dev/null || true
+if ! sudo bash scripts/migrate.sh; then
+  echo "！！数据库迁移失败：业务容器（api/worker/worker-light）已保持停止，避免半迁移状态对外服务。" >&2
+  echo "   排查修复后可重跑：bash scripts/migrate.sh && $DOCKER compose up -d" >&2
+  echo "   如需回滚到升级前状态：先 git checkout ${OLD_COMMIT} && $DOCKER compose build，再用备份恢复数据库。" >&2
+  exit 1
+fi
 
 # [4.5/5] 存量复测聚合标题回填（新格式「复测记录yymmdd」；仅重建旧编号标题的漏洞，幂等）
 echo "[4.5/5] 复测聚合标题回填"
-if ! $DOCKER compose run --rm api python -m scripts.backfill_retest; then
+if ! $DOCKER compose run --rm migrate python -m scripts.backfill_retest; then
   record_warning "复测聚合标题回填" "历史「复测记录 N」标题未重建，漏洞详情中的复测记录不按日期格式聚合" \
-    "$DOCKER compose run --rm api python -m scripts.backfill_retest"
+    "$DOCKER compose run --rm migrate python -m scripts.backfill_retest"
 fi
 
 # [4.6/5] 存量复测轮次回填「源报告」（报告维度复测三态的唯一权威判据；口径见脚本 docstring，幂等）
 echo "[4.6/5] 复测轮次源报告回填"
-if ! $DOCKER compose run --rm api python -m scripts.backfill_retest_src_report; then
-  echo "   先诊断（只统计不落库）：$DOCKER compose run --rm api python -m scripts.backfill_retest_src_report --dry-run"
+if ! $DOCKER compose run --rm migrate python -m scripts.backfill_retest_src_report; then
+  echo "   先诊断（只统计不落库）：$DOCKER compose run --rm migrate python -m scripts.backfill_retest_src_report --dry-run"
   record_warning "复测轮次源报告回填" "报告维度复测三态可能显示为「未发起复测」（读取侧覆盖代偿仍可兜底）" \
-    "$DOCKER compose run --rm api python -m scripts.backfill_retest_src_report"
+    "$DOCKER compose run --rm migrate python -m scripts.backfill_retest_src_report"
 fi
 
 # [4.7/5] 存量报告实际人天回填（测试周期有效但字段为 0；同步刷新未人工修正的关联工单，幂等）
 echo "[4.7/5] 存量报告实际人天回填"
-if ! $DOCKER compose run --rm api python -m scripts.backfill_report_mandays; then
-  echo "   先诊断（只统计不落库）：$DOCKER compose run --rm api python -m scripts.backfill_report_mandays --dry-run"
+if ! $DOCKER compose run --rm migrate python -m scripts.backfill_report_mandays; then
+  echo "   先诊断（只统计不落库）：$DOCKER compose run --rm migrate python -m scripts.backfill_report_mandays --dry-run"
   record_warning "存量报告实际人天回填" "部分历史报告及关联工单的实际人天仍为 0" \
-    "$DOCKER compose run --rm api python -m scripts.backfill_report_mandays"
+    "$DOCKER compose run --rm migrate python -m scripts.backfill_report_mandays"
 fi
 
 # [4.8/5] 存量用户随机分配预置头像（旧 12 款 SVG 预设已下线；只补空值/旧预设，幂等）
 echo "[4.8/5] 存量用户随机分配预置头像"
-if ! $DOCKER compose run --rm api python -m scripts.assign_random_avatars; then
-  echo "   先诊断（只统计不落库）：$DOCKER compose run --rm api python -m scripts.assign_random_avatars --dry-run"
+if ! $DOCKER compose run --rm migrate python -m scripts.assign_random_avatars; then
+  echo "   先诊断（只统计不落库）：$DOCKER compose run --rm migrate python -m scripts.assign_random_avatars --dry-run"
   record_warning "存量用户预置头像分配" "空头像与已下线的旧预设仍未分配，头像位置回落为首字母色块" \
-    "$DOCKER compose run --rm api python -m scripts.assign_random_avatars"
+    "$DOCKER compose run --rm migrate python -m scripts.assign_random_avatars"
 fi
 
 # [5/5] 拉起 / 刷新全部服务

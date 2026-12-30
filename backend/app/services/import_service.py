@@ -915,6 +915,7 @@ async def confirm_batch_internal(
     testing_plan_id: int | None,
     allow_duplicate: bool = False,
     tester_user_ids: list[int] | None = None,
+    app=None,
 ) -> ConfirmResult:
     """单批次确认入库（单批 / 批量端点共用，逻辑与原 confirm_batch 完全一致）。
 
@@ -1100,8 +1101,9 @@ async def confirm_batch_internal(
             session, plan_ids=[plan.id],
             done_date=(batch_meta.get("report_date") or "").strip() or None,
         )
-    # 导入自动创建的报告（含部分确认复用的报告）：在整批确认完成时生成/刷新完整自动导出，
-    # 避免首次部分确认写入 dedup_key 后剩余章节永远无法出现在导出文件中。
+    # 导入自动创建的报告：整批确认完成后生成 DOCX。
+    # 无队列模式（测试/本地）同步生成，保持「确认返回即可下载」即时语义；
+    # 有队列模式投递到重型导出队列异步生成，避免多份 DOCX 同步构建撑爆确认接口超时。
     has_unconfirmed = await session.scalar(
         select(func.count(ImportRecord.id)).where(
             ImportRecord.batch_id == batch.id,
@@ -1112,13 +1114,23 @@ async def confirm_batch_internal(
         report is not None
         and (report_auto_created or report.source_import_batch_id == batch.id)
     )
-    if is_batch_report and not has_unconfirmed and report is not None:
-        auto_time = _report_timestamp(batch_meta)
+    pending_auto_export = is_batch_report and not has_unconfirmed and report is not None
+    auto_time = _report_timestamp(batch_meta) if pending_auto_export else None
+    report_for_sync = report
+    if pending_auto_export and (settings.DISABLE_QUEUE or app is None):
         await auto_export_report(session, report, plan, user, auto_time, dedup_key=f"auto:{batch.id}")
     # 报告实际人天已按测试周期计算，同步刷新关联工单的实际人天（仅纳入初测报告）
     if plan is not None and not is_retest:
         await plan_service.refresh_mandays(session, plan.id)
     await session.commit()
+    if pending_auto_export and not (settings.DISABLE_QUEUE or app is None):
+        from app.workers.dispatch import dispatch
+
+        await dispatch(
+            app, "auto_export_import_report_task", report_for_sync.id, batch.id,
+            auto_time.isoformat() if auto_time is not None else "",
+            job_id=f"auto-export:{batch.id}:{round(report_for_sync.revision or 0)}",
+        )
     # 看板/统计缓存失效（P1-7）：导入确认会显著改变漏洞分布
     stats_cache.invalidate()
     msg = f"成功处理 {created} 条漏洞记录"

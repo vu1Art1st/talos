@@ -155,6 +155,37 @@ async def collect_metrics(app: FastAPI) -> str:
             for kind, statuses in counts.items():
                 for status, value in statuses.items():
                     lines.append(_line("talos_task_count", value, kind=kind, status=status))
+            # 队列积压与孤儿任务指标：失败/待执行任务积压时长与超租约未回收任务数
+            from app.core.timeutil import now as tz_now
+
+            now_dt = tz_now()
+            stale_exports = int((await session.execute(
+                select(func.count(ExportJob.id)).where(
+                    ExportJob.status == "running",
+                    ExportJob.lease_until.is_not(None),
+                    ExportJob.lease_until < now_dt,
+                )
+            )).scalar_one())
+            stale_imports = int((await session.execute(
+                select(func.count(ImportBatch.id)).where(
+                    ImportBatch.status == "parsing",
+                    ImportBatch.lease_until.is_not(None),
+                    ImportBatch.lease_until < now_dt,
+                )
+            )).scalar_one())
+            lines.append(_line("talos_tasks_expired_lease", stale_exports, kind="export"))
+            lines.append(_line("talos_tasks_expired_lease", stale_imports, kind="import"))
         except Exception:  # noqa: BLE001
             lines.append(_line("talos_task_metrics_ok", 0))
+
+    # ARQ Redis 队列深度（轻/重队列分别暴露，便于告警「队列积压无人消费」）
+    arq_pool = getattr(app.state, "arq", None)
+    for q_label, q_name in (("light", settings.QUEUE_NAME_LIGHT), ("heavy", settings.QUEUE_NAME_HEAVY)):
+        depth = -1
+        if arq_pool is not None:
+            try:
+                depth = int(await arq_pool.zcard(q_name))
+            except Exception:  # noqa: BLE001
+                depth = -1
+        lines.append(_line("talos_arq_queue_depth", depth, queue=q_label))
     return "\n".join(lines) + "\n"

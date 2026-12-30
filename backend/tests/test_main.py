@@ -35,7 +35,8 @@ async def test_unhandled_exception_returns_json_500():
     resp = await handler(_make_request(), RuntimeError("boom-must-not-leak"))
 
     assert resp.status_code == 500
-    assert json.loads(resp.body) == {"detail": "服务器内部错误，请稍后重试"}
+    body = json.loads(resp.body)
+    assert body["detail"] == "服务器内部错误，请稍后重试" and body.get("request_id")
     assert "boom-must-not-leak" not in resp.body.decode()
 
 
@@ -57,7 +58,9 @@ async def test_unhandled_exception_end_to_end_returns_json_500():
         app.router.routes = [r for r in app.router.routes if getattr(r, "path", None) != marker]
 
     assert resp.status_code == 500
-    assert resp.json() == {"detail": "服务器内部错误，请稍后重试"}
+    body = resp.json()
+    assert body["detail"] == "服务器内部错误，请稍后重试" and body.get("request_id")
+    assert resp.headers.get("x-request-id") == body["request_id"]
 
 
 async def test_validation_error_returns_json_422():
@@ -67,4 +70,5 @@ async def test_validation_error_returns_json_422():
     resp = await handler(_make_request(), RequestValidationError([]))
 
     assert resp.status_code == 422
-    assert json.loads(resp.body) == {"detail": "请求参数校验失败，请检查填写内容"}
+    body = json.loads(resp.body)
+    assert body["detail"] == "请求参数校验失败，请检查填写内容" and body.get("request_id")

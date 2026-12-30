@@ -26,6 +26,9 @@
         </div>
         <h1>{{ meta.title }}</h1>
         <p>{{ meta.desc }}</p>
+        <p v-if="requestId" class="req-id" data-test="error-request-id">
+          请求追踪号：<code>{{ requestId }}</code>（反馈问题时请附上此编号）
+        </p>
         <el-button type="primary" data-test="error-primary" @click="onAction(primaryAction.act)">
           <el-icon class="mr-1"><component :is="primaryActionIcon" /></el-icon>
           {{ primaryAction.label }}
@@ -58,6 +61,10 @@ const primaryActionIcon = computed(() => {
   if (primaryAction.value.act === 'login') return Key
   if (primaryAction.value.act === 'reload') return Refresh
   return Back
+})
+const requestId = computed(() => {
+  const raw = route.query.requestId
+  return typeof raw === 'string' && /^[0-9a-fA-F-]{8,64}$/.test(raw) ? raw : ''
 })
 
 function syncTitle() {
@@ -195,6 +202,17 @@ p {
   color: var(--tl-text-2);
   font-size: 14px;
   line-height: 1.7;
+}
+
+.req-id {
+  margin: -8px 0 20px;
+  color: var(--tl-text-3);
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.req-id code {
+  font-family: var(--tl-mono);
 }
 
 @media (max-width: 560px) {

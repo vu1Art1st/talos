@@ -1,4 +1,6 @@
-"""登录失败计数与锁定：优先使用 Redis，Redis 不可用时降级为进程内内存计数。"""
+"""登录失败计数与锁定：显式 `DISABLE_REDIS=True`（测试/无 Redis 单机）走进程内内存；
+配置了 Redis 但运行中不可达时 fail-closed（抛 `SharedStateUnavailable` → 503），
+避免多实例下限流计数分裂或被绕过。"""
 import time
 
 from app.core.config import settings
@@ -11,6 +13,10 @@ except Exception:  # noqa: BLE001
 _redis = None
 # 进程内降级存储：key -> (count, window_start_ts)
 _mem: dict[str, tuple[int, float]] = {}
+
+
+class SharedStateUnavailable(RuntimeError):
+    """Redis 共享状态（token 轮换 / 限流计数）不可用，调用方须拒绝本次敏感请求（503）。"""
 
 
 async def _get_redis():
@@ -35,26 +41,28 @@ async def _get_redis():
 async def get_shared_redis():
     """供其它模块复用同一 Redis 客户端（连接池/超时口径唯一，见 tests/test_ratelimit_timeout.py 的 G7 守卫）。
 
-    Redis 不可用时返回 None，调用方须自行降级（refresh token 轮换状态见 core/token_store.py）。
+    显式 `DISABLE_REDIS=True` 时返回 None（调用方走进程内降级）；配置了 Redis 但连接异常时
+    抛 `SharedStateUnavailable`（fail-closed，见 token_store 的会话安全约束）。
     """
     return await _get_redis()
 
 
 async def get_failures(key: str, window: int) -> int:
+    if settings.DISABLE_REDIS:
+        return _mem_get(key, window)
     try:
         r = await _get_redis()
         if r is not None:
             return int(await r.get(key) or 0)
-    except Exception:  # noqa: BLE001  Redis 不可用则降级
-        pass
-    now = time.time()
-    cnt, ts = _mem.get(key, (0, now))
-    if now - ts > window:
-        return 0
-    return cnt
+    except Exception as exc:
+        raise SharedStateUnavailable("限流状态存储暂不可用，请稍后重试") from exc
+    raise SharedStateUnavailable("限流状态存储暂不可用，请稍后重试")
 
 
 async def incr_failure(key: str, window: int) -> None:
+    if settings.DISABLE_REDIS:
+        _mem_incr(key, window)
+        return
     try:
         r = await _get_redis()
         if r is not None:
@@ -62,8 +70,20 @@ async def incr_failure(key: str, window: int) -> None:
             if n == 1:
                 await r.expire(key, window)
             return
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:
+        raise SharedStateUnavailable("限流状态存储暂不可用，请稍后重试") from exc
+    raise SharedStateUnavailable("限流状态存储暂不可用，请稍后重试")
+
+
+def _mem_get(key: str, window: int) -> int:
+    now = time.time()
+    cnt, ts = _mem.get(key, (0, now))
+    if now - ts > window:
+        return 0
+    return cnt
+
+
+def _mem_incr(key: str, window: int) -> None:
     now = time.time()
     cnt, ts = _mem.get(key, (0, now))
     if now - ts > window:
@@ -72,10 +92,12 @@ async def incr_failure(key: str, window: int) -> None:
 
 
 async def clear_failures(key: str) -> None:
+    if settings.DISABLE_REDIS:
+        _mem.pop(key, None)
+        return
     try:
         r = await _get_redis()
         if r is not None:
             await r.delete(key)
-    except Exception:  # noqa: BLE001
-        pass
-    _mem.pop(key, None)
+    except Exception as exc:
+        raise SharedStateUnavailable("限流状态存储暂不可用，请稍后重试") from exc

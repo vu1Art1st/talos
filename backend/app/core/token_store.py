@@ -16,13 +16,15 @@
 为什么不需要「每用户仅一个 refresh token」：那会让第二台设备登录后把第一台挤下线；
 按 jti 维持小规模活跃集合即可兼顾轮换强度与多端体验。
 
-存储：Redis 优先（多进程/重启后仍有效），不可用时降级为进程内内存（单机/测试）；
+存储：显式 `DISABLE_REDIS=True`（测试/明确无 Redis 的单机开发）时使用进程内内存；
+生产/启用 Redis 时**fail-closed**：Redis 连接失败抛 `SharedStateUnavailable`，绝不回退
+进程内内存（否则多实例下被轮换的 refresh token 会在其它实例上重新生效）。
 刻意复用 `core/ratelimit.get_shared_redis()`，连接与超时口径唯一（G7 守卫）。
 """
 import json
 import time
 
-from app.core.ratelimit import get_shared_redis
+from app.core.ratelimit import SharedStateUnavailable, get_shared_redis
 
 # 单用户同时活跃的 refresh token 数上限（多设备）
 _MAX_SESSIONS = 5
@@ -35,38 +37,53 @@ _PREV = "refresh_prev:{uid}"
 
 
 async def _get(key: str) -> str:
+    if not _redis_required():
+        value, expire = _mem.get(key, ("", 0.0))
+        if expire and time.time() > expire:
+            _mem.pop(key, None)
+            return ""
+        return value
     try:
         r = await get_shared_redis()
         if r is not None:
             return await r.get(key) or ""
-    except Exception:  # noqa: BLE001  Redis 不可用则降级
-        pass
-    value, expire = _mem.get(key, ("", 0.0))
-    if expire and time.time() > expire:
-        _mem.pop(key, None)
-        return ""
-    return value
+    except Exception as exc:
+        raise SharedStateUnavailable("会话状态存储暂不可用，请稍后重试") from exc
+    raise SharedStateUnavailable("会话状态存储暂不可用，请稍后重试")
 
 
 async def _set(key: str, value: str, ttl: int) -> None:
+    if not _redis_required():
+        _mem[key] = (value, time.time() + ttl)
+        return
     try:
         r = await get_shared_redis()
         if r is not None:
             await r.set(key, value, ex=ttl)
             return
-    except Exception:  # noqa: BLE001
-        pass
-    _mem[key] = (value, time.time() + ttl)
+    except Exception as exc:
+        raise SharedStateUnavailable("会话状态存储暂不可用，请稍后重试") from exc
+    raise SharedStateUnavailable("会话状态存储暂不可用，请稍后重试")
 
 
 async def _delete(key: str) -> None:
+    if not _redis_required():
+        _mem.pop(key, None)
+        return
     try:
         r = await get_shared_redis()
         if r is not None:
             await r.delete(key)
-    except Exception:  # noqa: BLE001
-        pass
-    _mem.pop(key, None)
+    except Exception as exc:
+        raise SharedStateUnavailable("会话状态存储暂不可用，请稍后重试") from exc
+    raise SharedStateUnavailable("会话状态存储暂不可用，请稍后重试")
+
+
+def _redis_required() -> bool:
+    from app.core.config import settings
+
+    # 显式禁用 Redis（测试/单机无 Redis 开发）才允许进程内降级；配置了 Redis 但故障一律 fail-closed
+    return not settings.DISABLE_REDIS
 
 
 def _load(raw: str) -> list[str]:

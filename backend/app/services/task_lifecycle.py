@@ -21,7 +21,7 @@ worker 进程在执行中崩溃时记录会永久停在 `running` / `parsing`，
 import logging
 from datetime import timedelta
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, or_, select, update
 
 from app.core.config import settings
 from app.core.timeutil import now
@@ -172,6 +172,35 @@ async def recover_stale_tasks() -> dict:
     return summary
 
 
+async def claim_task_run(
+    session, model, row_id: int, allowed_from: tuple[str, ...], running_state: str,
+) -> bool:
+    """以数据库条件更新（CAS）原子抢占任务执行权。
+
+    只有当前状态属于 `allowed_from` 且 `lease_until` 为空或已过期的行才能被抢到：
+    并发的队列投递、重试扫描或进程内兜底同时触发同一任务时，只有一个事务能把状态改为
+    `running_state` 并打上租约，其余 rowcount=0 直接返回 False，杜绝双进程重复写解析记录。
+    """
+    stmt = (
+        update(model)
+        .where(
+            model.id == row_id,
+            model.status.in_(allowed_from),
+            or_(model.lease_until.is_(None), model.lease_until < now()),
+        )
+        .values(
+            status=running_state,
+            lease_until=now() + timedelta(seconds=settings.TASK_LEASE_SECONDS),
+            last_heartbeat=now(),
+            next_retry_at=None,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    result = await session.execute(stmt)
+    await session.commit()
+    return bool(result.rowcount and result.rowcount == 1)
+
+
 async def due_task_ids() -> tuple[list[int], list[int]]:
     """已到期、等待重新执行的 (导出任务 id 列表, 导入批次 id 列表)。"""
     async with async_session_maker() as session:
@@ -201,10 +230,11 @@ async def redispatch_recovered(app) -> None:
     from app.workers.dispatch import dispatch
 
     exports, imports = await due_task_ids()
+    stamp = int(now().timestamp())
     for job_id in exports:
-        await dispatch(app, "export_report_task", job_id, job_id=f"export:{job_id}:retry")
+        await dispatch(app, "export_report_task", job_id, job_id=f"export:{job_id}:retry:{stamp}")
     for batch_id in imports:
-        await dispatch(app, "parse_import_task", batch_id, job_id=f"parse:{batch_id}:retry")
+        await dispatch(app, "parse_import_task", batch_id, job_id=f"parse:{batch_id}:retry:{stamp}")
 
 
 async def recover_and_redispatch(app) -> dict:
@@ -215,16 +245,61 @@ async def recover_and_redispatch(app) -> dict:
 
 
 async def run_due_tasks(ctx) -> int:
-    """worker 侧兜底扫描：直接执行到期的待重试任务，返回执行条数。
+    """worker 侧兜底扫描：把到期的待重试任务重新投递到其所属队列，返回投递条数。
 
-    worker 进程没有 FastAPI app（无法 `dispatch`），故直接调用任务函数；
-    该路径与队列投递的重复风险由任务自身的幂等守卫（状态短路 / 幂等键）兜住。
+    - 先用条件 UPDATE 把 `next_retry_at` 顺延一个退避窗口作为「投递占位」，并发扫描不会重复投递；
+    - 通过 ctx 中的 arq redis 连接投递（`_job_id` 带时间戳后缀避开保留期去重）；
+    - 即便极端情况下重复投递，任务函数内的数据库 CAS 抢占（`claim_task_run`）也会挡住并发执行。
     """
+    from app.workers.dispatch import queue_for_task
+
+    redis = ctx.get("redis") if isinstance(ctx, dict) else None
+    stamp = int(now().timestamp())
+    due_until = now() + timedelta(seconds=backoff_seconds(1))
+    scheduled = 0
+    for model, func_name in ((ExportJob, "export_report_task"), (ImportBatch, "parse_import_task")):
+        rows = (await _claim_due_batch(model, due_until))
+        for row_id in rows:
+            job_id = f"{func_name}:{row_id}:retry:{stamp}"
+            if redis is not None:
+                try:
+                    await redis.enqueue_job(
+                        func_name, row_id, _job_id=job_id, _queue_name=queue_for_task(func_name),
+                    )
+                    scheduled += 1
+                    continue
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("兜底扫描投递失败 func=%s id=%s: %s", func_name, row_id, exc)
+            scheduled += await _run_inline_direct(func_name, row_id)
+    return scheduled
+
+
+async def _claim_due_batch(model, due_until) -> list[int]:
+    async with async_session_maker() as session:
+        ids = list((await session.execute(
+            select(model.id).where(
+                model.status == "pending",
+                model.next_retry_at.is_not(None),
+                model.next_retry_at <= now(),
+            ).limit(200)
+        )).scalars().all())
+        if not ids:
+            return []
+        claimed = await session.execute(
+            update(model)
+            .where(model.id.in_(ids), model.status == "pending", model.next_retry_at <= now())
+            .values(next_retry_at=due_until)
+        )
+        await session.commit()
+        return ids if claimed.rowcount else []
+
+
+async def _run_inline_direct(func_name: str, row_id: int) -> int:
     from app.workers.main import TASK_FUNCS
 
-    exports, imports = await due_task_ids()
-    for job_id in exports:
-        await TASK_FUNCS["export_report_task"](ctx, job_id)
-    for batch_id in imports:
-        await TASK_FUNCS["parse_import_task"](ctx, batch_id)
-    return len(exports) + len(imports)
+    try:
+        await TASK_FUNCS[func_name]({}, row_id)
+        return 1
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("兜底任务直接执行失败 %s(%s): %s", func_name, row_id, exc)
+        return 0

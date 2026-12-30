@@ -17,8 +17,8 @@
 import mimetypes
 import re
 
-from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import FileResponse, Response
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,6 +30,12 @@ from app.db import async_session_maker, get_session
 from app.models import ImportRecord, KnowledgeEntry, ReportSection, User, Vul
 
 router = APIRouter(tags=["图片"])
+
+# Nginx 内部下发前缀（对应 frontend/nginx.conf 的 `location /_talos_storage/ { internal; alias ...; }`）。
+# 只有带 `X-Talos-Accel: 1` 请求头的请求（由本系统 Nginx 反代注入）才返回 X-Accel-Redirect；
+# 直连 uvicorn（无该请求头）始终回退 FileResponse，避免误配时客户端收到空响应裂图。
+INTERNAL_STORAGE_PREFIX = "/_talos_storage"
+ACCEL_HEADER = "X-Talos-Accel"
 
 # 文件名白名单：与 /upload/image 的产物一致（uuid4 hex + 图片扩展名），
 # 顺带彻底排除目录穿越（即便不依赖 resolve_storage_path 的边界校验）
@@ -73,10 +79,15 @@ async def _has_any_reference(name: str) -> bool:
 @router.get("/storage/uploads/images/{name}")
 async def download_image(
     name: str,
+    request: Request,
     _: User = Depends(get_image_viewer),
     session: AsyncSession = Depends(get_session),
 ):
-    """下发富文本图片（需登录 + 对象 scope；越界/越权/不存在统一 404）。"""
+    """下发富文本图片（需登录 + 对象 scope；越界/越权/不存在统一 404）。
+
+    通过 Nginx 且启用 `IMAGE_DELIVERY=xaccel` 时，返回 `X-Accel-Redirect` 由 Nginx 直接发文件，
+    避免图片字节占用 FastAPI worker；直连 API 时回退标准 `FileResponse`，鉴权与响应体一致。
+    """
     if not _IMAGE_NAME_RE.match(name):
         raise HTTPException(404, "图片不存在")
     if not await _has_visible_reference(session, name) and await _has_any_reference(name):
@@ -84,7 +95,17 @@ async def download_image(
     path = resolve_storage_path(f"uploads/images/{name}", not_found_detail="图片不存在")
     media_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
     # private：凭证相关资源不得进共享缓存；max-age 让浏览器复用，避免同页多图重复请求
-    return FileResponse(path, media_type=media_type, headers={"Cache-Control": "private, max-age=3600"})
+    cache_headers = {"Cache-Control": "private, max-age=3600"}
+    from app.core.config import settings
+
+    if settings.IMAGE_DELIVERY == "xaccel" and request.headers.get(ACCEL_HEADER) == "1":
+        # 路径已经过 _IMAGE_NAME_RE 白名单与 resolve_storage_path 边界校验，Nginx 侧为 internal 不可直访
+        return Response(
+            status_code=200,
+            media_type=media_type,
+            headers={**cache_headers, "X-Accel-Redirect": f"{INTERNAL_STORAGE_PREFIX}/uploads/images/{name}"},
+        )
+    return FileResponse(path, media_type=media_type, headers=cache_headers)
 
 
 @router.get("/storage/avatars/zzz/{version}/{name}")

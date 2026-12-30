@@ -39,18 +39,20 @@ mkdir -p "${ANCHOR_TMP}" "$(dirname "${ANCHOR_DIR}")" "${BASE_DIR}"
 
 log "生成迁移锚点 -> ${ANCHOR_DIR}"
 
-# [1/4] 并行：db 逻辑备份 + storage 归档压缩（zstd 多线程）
-log "[1/4] 备份数据库 -> db.sql.${ZEXT}"
-dump_db "${ANCHOR_TMP}/db.sql.${ZEXT}" &
-DB_PID=$!
+# [1/4] 一致性顺序：先暂存 storage → 再导出 DB（MVCC 快照）→ 补齐窗口内新文件 → 打包 tar
+# 严格满足「先写文件后写 DB」业务不变量，消除原先 pg_dump 与 tar 并行导致的引用文件缺失竞态。
+log "[1/4] storage 一致性暂存（宿主目录直读，不依赖 exec 容器会话）"
+VOL_PATH="${VOL_PATH:-$(storage_volume_path)}"
+STAGE_DIR="${ANCHOR_TMP}/.storage-stage"
+snapshot_storage_consistent "${STAGE_DIR}"
 
-log "[2/4] 打包 storage -> storage.tar.${ZEXT}"
-$DOCKER compose exec -T api sh -c 'tar cf - -C /app/storage .' \
-  | $COMPRESS >"${ANCHOR_TMP}/storage.tar.${ZEXT}" &
-STORAGE_PID=$!
+log "[2/4] 备份数据库（一致性快照窗口）-> db.sql.${ZEXT}"
+dump_db "${ANCHOR_TMP}/db.sql.${ZEXT}"
+fill_new_storage_files "${STAGE_DIR}"
 
-wait "$DB_PID"
-wait "$STORAGE_PID"
+log "[2.5/4] 打包 storage 暂存副本 -> storage.tar.${ZEXT}"
+tar cf - -C "${STAGE_DIR}" . | $COMPRESS >"${ANCHOR_TMP}/storage.tar.${ZEXT}"
+rm -rf "${STAGE_DIR}"
 
 # [3/4] 解包差异基线（后续差异快照以此为 hardlink 源）
 log "[3/4] 解包差异基线 -> ${BASE_DIR}/storage"

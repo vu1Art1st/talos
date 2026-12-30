@@ -42,18 +42,14 @@ mkdir -p "$(dirname "${SNAP_DIR}")" "${SNAP_TMP}"
 
 log "生成差异快照 -> ${SNAP_DIR}"
 
-# [1/2] 并行：db 备份 + storage 差异（--link-dest 指向基线）
-log "[1/2] 备份数据库 -> db.sql.${ZEXT}"
-dump_db "${SNAP_TMP}/db.sql.${ZEXT}" &
-DB_PID=$!
-
-log "[2/2] storage 差异（hardlink 基线复用）"
+# [1/2] 一致性顺序：先 storage 暂存 → 再 pg_dump → 最后增量补齐窗口内新文件
+VOL_PATH="${VOL_PATH:-$(storage_volume_path)}"
 BASE_ABS="$(cd backups/baseline/storage && pwd)"
-rsync -a --delete --link-dest="${BASE_ABS}/" "${VOL_PATH}/" "${SNAP_TMP}/storage/" &
-RSYNC_PID=$!
+snapshot_storage_consistent "${SNAP_TMP}/storage" "${BASE_ABS}"
 
-wait "$DB_PID"
-wait "$RSYNC_PID"
+log "[1/2] 备份数据库（一致性快照窗口）-> db.sql.${ZEXT}"
+dump_db "${SNAP_TMP}/db.sql.${ZEXT}"
+fill_new_storage_files "${SNAP_TMP}/storage"
 
 # 校验 + 原子切换
 db_sha="$(file_sha256 "${SNAP_TMP}/db.sql.${ZEXT}")"

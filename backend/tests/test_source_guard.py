@@ -123,6 +123,20 @@ def test_nginx_forwards_all_storage_paths():
     )
 
 
+def test_nginx_xaccel_internal_location_not_public():
+    """`X-Accel-Redirect` 内部下发路径必须声明 `internal`，禁止被改成外部匿名可直访。
+
+    一旦 `_talos_storage/` 去掉 `internal`，攻击者无需 `vp_img` Cookie 或 Bearer 令牌即可
+    直接绕过 FastAPI 鉴权枚举下载 `/storage` 内全部图片（退回 2026-09-19 安全审计 TALOS-2026-006）。
+    """
+    conf = (_REPO_ROOT / "frontend" / "nginx.conf").read_text(encoding="utf-8")
+    m = re.search(r"location\s+/_talos_storage/\s*\{([^}]*)\}", conf, re.S)
+    assert m is not None, "nginx.conf 缺少 /_talos_storage/ 加速内部 location"
+    assert "internal;" in m.group(1), "/_talos_storage/ 必须包含 internal，禁止外部直接访问"
+    compose = (_REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "storage_data:/app/storage:ro" in compose, "frontend 容器必须以只读方式挂载 storage_data 供 Nginx 下发图片"
+
+
 def test_must_change_password_enforced_server_side():
     """未改密拦截必须留在依赖层（批次 E-6），不得只在前端弹框。"""
     src = (APP_DIR / "core" / "deps.py").read_text(encoding="utf-8")

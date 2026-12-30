@@ -69,6 +69,30 @@ dump_db() {
     | $COMPRESS >"$out"
 }
 
+# ---- DB 与 storage 一致性快照 ----
+# 业务不变量：图片提取与 DOCX 导出均「先写文件、后写 DB 引用」，文件落盘后不再原地覆盖同名内容。
+# 因此按「先复制文件到暂存目录 → 再导出 DB（pg_dump MVCC 快照）→ 最后把 DB 导出期间新产生的文件
+# 补拷进暂存目录」的顺序，可保证 DB 备份中引用的每个文件都已在暂存目录内（且只读不缺失）。
+snapshot_storage_consistent() {
+  local stage_dir="$1"
+  local base_dir="${2:-}"
+  mkdir -p "$stage_dir"
+  if [ -n "$base_dir" ] && [ -d "$base_dir" ]; then
+    log "storage 第一轮暂存同步（hardlink 基线复用）..."
+    rsync -a --delete --link-dest="${base_dir%/}/" "${VOL_PATH}/" "${stage_dir}/"
+  else
+    log "storage 第一轮暂存同步..."
+    cp -a "${VOL_PATH}/." "${stage_dir}/"
+  fi
+}
+
+fill_new_storage_files() {
+  local stage_dir="$1"
+  log "storage 增量补齐（pg_dump 期间新落盘的文件）..."
+  # --ignore-existing：已复制的不可变文件不重拷，只补齐第一轮之后新出现的文件
+  rsync -a --ignore-existing "${VOL_PATH}/" "${stage_dir}/"
+}
+
 # ---- 单文件 SHA256 ----
 file_sha256() { sha256sum "$1" | awk '{print $1}'; }
 

@@ -5,6 +5,7 @@
 import asyncio
 import logging
 from dataclasses import replace
+from datetime import datetime, timedelta
 
 from arq import cron
 from arq.connections import RedisSettings
@@ -74,23 +75,57 @@ def _persist_parsed_records(session, batch_id: int, records: list[dict]) -> tupl
 
 
 async def parse_import_task(ctx, batch_id: int) -> None:
-    """Word 导入解析：租约 + 心跳 + 可重试/永久错误分流（见 services/task_lifecycle.py）。"""
+    """Word 导入解析：CAS 抢占 + 租约 + 心跳 + 可重试/永久错误分流。
+
+    通过 `claim_task_run` 数据库条件更新互斥抢占：已结束轮次或已被其它进程占有的批次
+    直接短路，队列重复投递/重试扫描并发触发也不会重复插入 `import_records`。
+    """
+    from sqlalchemy import or_, update
+
     async with async_session_maker() as session:
         batch = await session.get(ImportBatch, batch_id)
         if batch is None:
             return
-        if batch.status in ("parsed", "confirmed"):
-            return  # 幂等：已解析 / 已入库的批次不重复解析（重试或重复投递时短路）
-        task_lifecycle.start_lease(batch)
-        batch.status = "parsing"
+        claimed = await session.execute(
+            update(ImportBatch)
+            .where(
+                ImportBatch.id == batch_id,
+                ImportBatch.status.in_(("pending", "failed")),
+                or_(ImportBatch.lease_until.is_(None), ImportBatch.lease_until < now()),
+            )
+            .values(
+                status="parsing",
+                attempts=ImportBatch.attempts + 1,
+                last_heartbeat=now(),
+                lease_until=now() + timedelta(seconds=settings.TASK_LEASE_SECONDS),
+                next_retry_at=None,
+            )
+        )
         await session.commit()
+        if not claimed.rowcount:
+            return  # 已解析/已入库/正在解析/无租约可抢：幂等短路
+        await session.refresh(batch)
+        # 重试场景：清理此前可能残留的未确认解析记录，防止整批重解析重复累积
+        if batch.attempts > 1:
+            await session.execute(
+                delete(ImportRecord).where(
+                    ImportRecord.batch_id == batch_id,
+                    ImportRecord.status.in_(("parsed", "error")),
+                )
+            )
+            await session.commit()
 
         # 导入解析出的图片统一落到公开图片目录，避免暴露导入原始文档所在目录
         image_dir = settings.storage_sub("uploads", "images")
+        from app.services.import_governance import resolve_import_source_file
+
+        source_file = resolve_import_source_file(batch.file_path)
+        if source_file is None:
+            raise task_lifecycle.PermanentTaskError("导入原始文件不存在或路径非法")
         try:
             doc_kind, meta, records = await asyncio.to_thread(
                 parse_any_docx,
-                batch.file_path,
+                str(source_file),
                 str(image_dir),
                 "/storage/uploads/images",
                 batch.filename,
@@ -121,17 +156,21 @@ async def parse_import_task(ctx, batch_id: int) -> None:
 
 
 async def export_report_task(ctx, job_id: int) -> None:
-    """报告导出：租约 + 心跳 + 可重试/永久错误分流（见 services/task_lifecycle.py）。"""
+    """报告导出：CAS 抢占 + 租约 + 心跳 + 可重试/永久错误分流。"""
     async with async_session_maker() as session:
         job = await session.get(ExportJob, job_id)
         if job is None:
             return
-        # 执行级幂等（P0-2）：已完成的导出在队列重试/重复投递下直接短路，
-        # 否则会重复生成文件并把报告导出版本号再加一次。
-        if job.status == "done":
+        # 执行级幂等 + 并发互斥：只允许未被执行中的任务进入 running；已 done 或已被其它
+        # 进程抢占租约的任务直接短路，避免重复生成文件并把报告版本号多加一次。
+        claimed = await task_lifecycle.claim_task_run(
+            session, ExportJob, job_id, ("pending", "failed"), "running",
+        )
+        if not claimed:
             return
-        task_lifecycle.start_lease(job)
-        job.status = "running"
+        await session.refresh(job)
+        job.attempts = int(job.attempts or 0) + 1
+        job.dead_letter_reason = ""
         await session.commit()
 
         try:
@@ -228,6 +267,45 @@ async def send_notify_task(ctx, delivery_id: int) -> None:
         )
 
 
+async def auto_export_import_report_task(
+    ctx, report_id: int, batch_id: int, auto_time_iso: str = "",
+) -> None:
+    """导入确认后的报告自动 DOCX 生成（重型队列异步执行，避免拖慢确认接口导致前端超时）。
+
+    通过 `task_dedup` 抢占 `auto-export:<batch_id>` 执行锁，并在生成前检查 `ExportJob.dedup_key`
+    是否已完成，重复投递不会生成重复文件；失败不抛出阻塞队列，由确认后的导出列表展示/重试。
+    """
+    from app.services import import_service, task_dedup
+
+    claim_key = f"auto-export-task:{batch_id}"
+    async with async_session_maker() as session:
+        if not await task_dedup.claim_dedup_key(session, claim_key):
+            return
+        report = await session.get(Report, report_id)
+        if report is None:
+            await task_dedup.release_dedup_key(session, claim_key)
+            await session.commit()
+            return
+        plan = await report_meta.resolve_plan(session, report)
+        user = await session.get(User, report.creator_id) if report.creator_id else None
+        auto_time = None
+        if auto_time_iso:
+            try:
+                auto_time = datetime.fromisoformat(auto_time_iso)
+            except ValueError:
+                auto_time = None
+        try:
+            await import_service.auto_export_report(
+                session, report, plan, user, auto_time, dedup_key=f"auto:{batch_id}",
+            )
+            await session.commit()
+        except Exception as exc:  # noqa: BLE001
+            await session.rollback()
+            await task_dedup.release_dedup_key(session, claim_key)
+            await session.commit()
+            logger.exception("导入报告异步自动导出失败 report_id=%s: %s", report_id, exc)
+
+
 async def retry_deliveries_task(ctx) -> None:
     """重投到期的失败通知（P1-3）：进程重启后待重试记录仍在库中，由本任务继续投递。"""
     async with async_session_maker() as session:
@@ -317,12 +395,18 @@ async def cleanup_task(ctx) -> None:
         )
 
 
-TASK_FUNCS = {
+HEAVY_TASK_FUNCS = {
     "parse_import_task": parse_import_task,
     "export_report_task": export_report_task,
+    "auto_export_import_report_task": auto_export_import_report_task,
+}
+
+LIGHT_TASK_FUNCS = {
     "send_notify_task": send_notify_task,
     "send_account_email_task": send_account_email_task,
 }
+
+TASK_FUNCS = {**HEAVY_TASK_FUNCS, **LIGHT_TASK_FUNCS}
 
 
 async def recover_tasks_task(ctx) -> None:
@@ -342,7 +426,13 @@ async def recover_tasks_task(ctx) -> None:
 
 
 class WorkerSettings:
-    functions = list(TASK_FUNCS.values())
+    """轻任务 Worker（默认 `arq:queue`）：通知投递、账户安全邮件与全部周期任务。
+
+    与重任务 Worker 共用 Redis 但监听不同队列，慢外部 webhook / SMTP 不会阻塞解析与导出。
+    """
+
+    functions = list(LIGHT_TASK_FUNCS.values())
+    queue_name = settings.QUEUE_NAME_LIGHT
     cron_jobs = [
         cron(cleanup_task, minute=set(range(0, 60, 10))),
         # 兜底扫描（P0-3）：与 SWEEP_INTERVAL_SECONDS=300 同频
@@ -365,4 +455,17 @@ class WorkerSettings:
     health_check_interval = 30
     health_check_key = "arq:health-check"
     # 队列级重试次数（> tasks 的 TASK_MAX_ATTEMPTS=3，由任务自身先判定死信）
-    max_tries = 5
+    # 重试统一由业务 DB 退避（plan_retry + cron 扫描）接管，arq 层不做二次重试，避免双轨并发。
+    max_tries = 1
+    retry_jobs = False
+
+
+class HeavyWorkerSettings(WorkerSettings):
+    """重任务 Worker（`arq:queue:heavy`）：Word 解析与 DOCX 导出，独立并发池与心跳键。"""
+
+    functions = list(HEAVY_TASK_FUNCS.values())
+    queue_name = settings.QUEUE_NAME_HEAVY
+    # 重任务 worker 不重复跑轻任务 cron（通知重投/清理/SLA 由轻任务 worker 负责）；
+    # 重任务本身的退避重试由轻任务 worker 的 recover_tasks_task（run_due_tasks）统一兜底。
+    cron_jobs = []
+    health_check_key = "arq:health-check:heavy"

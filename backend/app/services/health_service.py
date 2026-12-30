@@ -22,6 +22,7 @@ REDIS = "redis"
 WORKER = "worker"
 # arq worker 心跳键（与 workers/main.WorkerSettings.health_check_key 一致）
 WORKER_HEALTH_KEY = "arq:health-check"
+HEAVY_WORKER_HEALTH_KEY = "arq:health-check:heavy"
 
 # 探测失败原因按异常类型归类，避免把原始异常（可能含连接串）透给调用方
 _TIMEOUT_MARKERS = ("timeout", "timed out", "TimeoutError")
@@ -67,15 +68,22 @@ async def _check_queue(app: FastAPI) -> dict:
         return {REDIS: {"ok": False, "required": True, "reason": _reason(exc)},
                 WORKER: {"ok": False, "required": True, "reason": "Redis 不可用"}}
     try:
-        alive = await pool.get(WORKER_HEALTH_KEY) is not None
+        alive_light = await pool.get(WORKER_HEALTH_KEY) is not None
+        alive_heavy = await pool.get(HEAVY_WORKER_HEALTH_KEY) is not None
+        # 兼容旧部署只跑单类 WorkerSettings 的窗口：轻量心跳存在即可就绪，
+        # 重型心跳单独作为指标项暴露（拆分部署后两者均存在）。
+        alive = alive_light
     except Exception as exc:  # noqa: BLE001
         logger.warning("健康检查：worker 心跳读取失败: %s", exc)
         alive = False
+        alive_heavy = False
     return {
         REDIS: {"ok": True, "required": True},
         # 心跳键由 arq worker 按 health_check_interval 续期，缺失说明无存活 worker
         WORKER: ({"ok": True, "required": True} if alive
                  else {"ok": False, "required": True, "reason": "无存活 worker 心跳"}),
+        "worker_heavy": ({"ok": True, "required": False} if alive_heavy
+                         else {"ok": False, "required": False, "reason": "无重型 worker 心跳"}),
     }
 
 

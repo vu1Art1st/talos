@@ -161,6 +161,8 @@ def resolve_import_source_file(stored_path: str) -> Path | None:
     # 迁移目录/容器路径变化时，从 uploads/imports/... 截取后缀拼到当前 storage 根
     normalized = text.replace("\\", "/")
     idx = normalized.find("uploads/imports/")
+    if normalized.startswith("uploads/imports/") and ".." not in normalized.split("/"):
+        candidates.append(root / normalized)
     if idx >= 0:
         rel = normalized[idx:]
         if ".." not in rel.split("/"):

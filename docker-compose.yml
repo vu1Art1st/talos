@@ -56,21 +56,34 @@ services:
       VP_ARCHIVE_MAX_ENTRIES: ${VP_ARCHIVE_MAX_ENTRIES:-2000}
       VP_ARCHIVE_MAX_UNCOMPRESSED_MB: ${VP_ARCHIVE_MAX_UNCOMPRESSED_MB:-200}
       VP_ARCHIVE_MAX_RATIO: ${VP_ARCHIVE_MAX_RATIO:-100}
+      # 图片加速：经前端 Nginx 请求时返回 X-Accel-Redirect 由 Nginx 直发文件（直连 API 自动回退 FileResponse）
+      VP_IMAGE_DELIVERY: ${VP_IMAGE_DELIVERY:-xaccel}
+      # 表结构统一由下方一次性 migrate 服务执行 Alembic 演进，API 启动只幂等写种子数据
+      VP_AUTO_CREATE_SCHEMA: ${VP_AUTO_CREATE_SCHEMA:-false}
     volumes:
       - storage_data:/app/storage
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/api/health/live',timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
 
-  worker:
+  # 一次性数据库迁移服务：API 与 Worker 启动前必须先成功跑完 Alembic（消除 create_all 抢建表与旧代码并发读写）
+  migrate:
     build:
       context: ./backend
       args:
         PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}
-    restart: unless-stopped
-    command: ["arq", "app.workers.main.WorkerSettings"]
+    restart: "no"
+    command: ["python", "-m", "scripts.migrate"]
     environment: *backend_env
     volumes:
       - storage_data:/app/storage
@@ -80,6 +93,56 @@ services:
       redis:
         condition: service_healthy
 
+  # 轻任务 Worker：通知投递（SMTP / Webhook）与安全邮件，并发槽 4，独立队列不阻塞报告解析/导出
+  worker-light:
+    build:
+      context: ./backend
+      args:
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}
+    restart: unless-stopped
+    command: ["arq", "app.workers.main.WorkerSettings"]
+    environment: *backend_env
+    volumes:
+      - storage_data:/app/storage
+    healthcheck:
+      test: ["CMD", "python", "-m", "scripts.worker_healthcheck", "light"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  # 重任务 Worker：Word 报告解析与 DOCX 导出，并发槽 3，独立队列与独立心跳
+  worker:
+    build:
+      context: ./backend
+      args:
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}
+    restart: unless-stopped
+    command: ["arq", "app.workers.main.HeavyWorkerSettings"]
+    environment: *backend_env
+    volumes:
+      - storage_data:/app/storage
+    healthcheck:
+      test: ["CMD", "python", "-m", "scripts.worker_healthcheck", "heavy"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
   frontend:
     build:
       # 上下文取仓库根：访问令牌页 ?raw 导入 docs/OPEN_API_GUIDE.md（见 frontend/Dockerfile 与根 .dockerignore）
@@ -88,8 +151,18 @@ services:
       args:
         NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmmirror.com}
     restart: unless-stopped
+    volumes:
+      # 只读挂载图片卷：前端 Nginx 通过 internal location 直接下发已鉴权图片，不经 API 进程
+      - storage_data:/app/storage:ro
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     depends_on:
-      - api
+      api:
+        condition: service_healthy
     ports:
       - "27012:8080"
 

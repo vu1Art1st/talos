@@ -31,12 +31,17 @@ async def get_session() -> AsyncGenerator[AsyncSession, None]:
         yield session
 
 
-async def init_db() -> None:
-    """建表并写入初始角色与管理员（幂等）。生产环境版本化演进使用 Alembic。"""
+async def init_db(create_schema: bool = True) -> None:
+    """写入初始角色/字典/SLA 种子（幂等）；`create_schema=True` 时顺带 `create_all` 建表。
+
+    生产容器启动传 `create_schema=False`：表结构唯一由 Alembic（`scripts.migrate`）演进，
+    避免启动时 `create_all` 抢先建出新表导致后续 Alembic 迁移冲突。
+    """
     import app.models  # noqa: F401  确保模型全部注册
 
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+    if create_schema:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
 
 
     from sqlalchemy import select

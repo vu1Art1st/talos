@@ -13,7 +13,13 @@ from app.api.health import router as health_router
 from app.api.images import router as images_router
 from app.api.v1 import api_router
 from app.core.config import settings
-from app.core.log_context import REQUEST_ID_HEADER, install_log_context, set_request_id
+from app.core.log_context import (
+    REQUEST_ID_HEADER,
+    current_request_id,
+    install_log_context,
+    set_request_id,
+)
+from app.core.ratelimit import SharedStateUnavailable
 from app.db import init_db
 from app.services import task_lifecycle
 
@@ -39,7 +45,9 @@ async def _periodic_task_recovery(app: FastAPI) -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    await init_db()
+    # 表结构唯一入口是 Alembic（见 AGENTS.md）：生产形态不在启动时跑 create_all，
+    # 避免与迁移容器并发建表；本地开发/测试显式开启或 DEBUG 时保留 init_db 自动建表与种子。
+    await init_db(create_schema=bool(settings.AUTO_CREATE_SCHEMA or settings.DEBUG or settings.DISABLE_QUEUE))
     # arq 连接池：Redis 不可用时降级为进程内执行（见 workers/dispatch.py）
     app.state.arq = None
     if not settings.DISABLE_QUEUE:
@@ -68,9 +76,11 @@ async def lifespan(app: FastAPI):
             )
     except Exception as exc:  # noqa: BLE001
         logger.warning("启动任务回收失败（不影响启动）: %s", exc)
-    # 无队列形态没有 worker cron，由 API 进程内的周期任务兜底重试（有队列时交给 worker）
+    # 无队列形态（或 Redis 启动连接失败降级进程内执行）没有可用 worker cron，
+    # 由 API 进程内的周期任务兜底重试（有可用队列时交给轻量 worker 的 cron）
     sweep_task = (
-        asyncio.create_task(_periodic_task_recovery(app)) if settings.DISABLE_QUEUE else None
+        asyncio.create_task(_periodic_task_recovery(app))
+        if (settings.DISABLE_QUEUE or app.state.arq is None) else None
     )
     yield
     if sweep_task is not None:
@@ -134,7 +144,19 @@ def create_app() -> FastAPI:
             if err.get("type") == "value_error" and msg.startswith("Value error, "):
                 detail = msg.removeprefix("Value error, ")
                 break
-        return JSONResponse(status_code=422, content={"detail": detail})
+        rid = current_request_id()
+        return JSONResponse(
+            status_code=422, content={"detail": detail, "request_id": rid}, headers={REQUEST_ID_HEADER: rid},
+        )
+
+    @app.exception_handler(SharedStateUnavailable)
+    async def _shared_state_unavailable_handler(request: Request, exc: SharedStateUnavailable):
+        rid = current_request_id()
+        return JSONResponse(
+            status_code=503,
+            content={"detail": str(exc), "request_id": rid},
+            headers={REQUEST_ID_HEADER: rid},
+        )
 
     @app.exception_handler(DataError)
     async def _data_error_handler(request: Request, exc: DataError):
@@ -145,7 +167,11 @@ def create_app() -> FastAPI:
         )
         return JSONResponse(
             status_code=400,
-            content={"detail": "提交的数据超出允许范围，请检查各字段长度或数值后重试"},
+            content={
+                "detail": "提交的数据超出允许范围，请检查各字段长度或数值后重试",
+                "request_id": current_request_id(),
+            },
+            headers={REQUEST_ID_HEADER: current_request_id()},
         )
 
     @app.exception_handler(Exception)
@@ -153,7 +179,12 @@ def create_app() -> FastAPI:
         # 兜底 500：Starlette 默认返回纯文本 "Internal Server Error"，前端拿不到 detail，
         # 这里改为与其它接口一致的 JSON 结构，同时用 logger.exception 保留完整堆栈。
         logger.exception("未处理异常 %s %s", request.method, request.url.path)
-        return JSONResponse(status_code=500, content={"detail": "服务器内部错误，请稍后重试"})
+        rid = current_request_id()
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "服务器内部错误，请稍后重试", "request_id": rid},
+            headers={REQUEST_ID_HEADER: rid},
+        )
 
     app.include_router(api_router, prefix="/api/v1")
     # 图片需登录下发（安全审计 批次 E-1）：路径保持 /storage/uploads/images/<name> 不变，

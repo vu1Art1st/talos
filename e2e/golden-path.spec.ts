@@ -129,11 +129,17 @@ test('报告下载：导出后交给浏览器原生下载管理器', async ({ pa
 
   await page.getByTestId('report-export-word').click()
   // 导出预检可能依次弹「信息不完整」和「重复导出」；两种确认都继续导出
+  // 每个弹窗点击后须等其完全隐藏再处理下一个，避免命中淡出动画中的旧按钮导致漏点
   for (let i = 0; i < 2; i += 1) {
     const confirm = page.getByRole('button', { name: /仍要导出|继续导出/ })
-    if (await confirm.isVisible().catch(() => false)) {
-      await confirm.click()
-      await page.waitForTimeout(300)
+    const visible = await confirm
+      .first()
+      .waitFor({ state: 'visible', timeout: 5_000 })
+      .then(() => true)
+      .catch(() => false)
+    if (visible) {
+      await confirm.first().click()
+      await expect(page.locator('.el-overlay:visible')).toHaveCount(0, { timeout: 10_000 })
     }
   }
 

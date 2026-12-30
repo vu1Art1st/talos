@@ -30,8 +30,10 @@ async def test_redis_client_carries_socket_timeouts(monkeypatch):
     assert settings.REDIS_TIMEOUT > 0, "超时必须为正数，否则降级路径仍不可达"
 
 
-async def test_fallback_when_redis_unreachable(monkeypatch):
-    """Redis 不可达时：调用必须有界返回，并落到进程内内存降级计数。"""
+async def test_fail_closed_when_redis_unreachable(monkeypatch):
+    """配置了 Redis 但 Redis 不可达时：调用有界返回且 fail-closed（抛 SharedStateUnavailable，不降级内存）。"""
+    import pytest
+
     # 指向本机关闭端口：等价于「Redis 不可用」，但不会依赖外部网络
     monkeypatch.setattr(settings, "REDIS_URL", "redis://127.0.0.1:6399/0")
     # 用例内用更小的超时以保持测试快速；只验证「有界 + 降级可达」，生产值由上一个用例守卫
@@ -43,12 +45,28 @@ async def test_fallback_when_redis_unreachable(monkeypatch):
 
     key = "g7:fallback"
     start = time.monotonic()
-    await ratelimit.incr_failure(key, 60)
-    await ratelimit.incr_failure(key, 60)
-    count = await ratelimit.get_failures(key, 60)
-    await ratelimit.clear_failures(key)
+    with pytest.raises(ratelimit.SharedStateUnavailable):
+        await ratelimit.incr_failure(key, 60)
     elapsed = time.monotonic() - start
 
-    assert count == 2, "Redis 不可用时必须落到进程内计数（降级路径可达）"
-    assert await ratelimit.get_failures(key, 60) == 0, "clear_failures 后计数应归零"
+    assert key not in ratelimit._mem, "fail-closed 模式下不得写入进程内内存计数（防多实例状态分裂）"
     assert elapsed < 10, f"Redis 不可达时响应必须有界，实测 {elapsed:.1f}s"
+
+
+async def test_token_store_fail_closed_when_redis_unreachable(monkeypatch):
+    """refresh token 轮换状态在 Redis 不可达时必须 fail-closed，防止跨实例重放已轮换令牌。"""
+    import pytest
+
+    from app.core import token_store
+
+    monkeypatch.setattr(settings, "DISABLE_REDIS", False)
+    monkeypatch.setattr(settings, "REDIS_URL", "redis://127.0.0.1:6399/0")
+    monkeypatch.setattr(settings, "REDIS_TIMEOUT", 0.5)
+    monkeypatch.setattr(ratelimit, "_redis", None)
+    token_store._mem.clear()
+
+    with pytest.raises(ratelimit.SharedStateUnavailable):
+        await token_store.add_session(888888, "jti-new", 60)
+    with pytest.raises(ratelimit.SharedStateUnavailable):
+        await token_store.is_acceptable(888888, "jti-new")
+    assert token_store._mem == {}

@@ -10,5 +10,5 @@ cd "$(dirname "$0")/.." # 切到仓库根目录（docker-compose.yml 所在处�
 # shellcheck source=scripts/docker-cmd.sh
 . "$(dirname "$0")/docker-cmd.sh"
 
-# run --rm 起一个临时 api 容器执行迁移命令，复用其环境变量与依赖，完事即删
-$DOCKER compose run --rm api python -m scripts.migrate
+# 使用独立的 migrate 服务定义执行一次性迁移（不占用 api 运行容器，跑完自动删除）
+$DOCKER compose run --rm migrate

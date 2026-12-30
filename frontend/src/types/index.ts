@@ -855,7 +855,11 @@ export interface VulnLog {
  * 网络类错误只有 `message`；`status` 供版本冲突（409）等分支判定。多处错误提示共用。
  */
 export interface ApiErrorShape {
-  response?: { data?: { detail?: unknown }; status?: number }
+  response?: {
+    data?: { detail?: unknown; request_id?: string }
+    status?: number
+    headers?: Record<string, string>
+  }
   message?: unknown
 }
 

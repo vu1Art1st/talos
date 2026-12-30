@@ -49,7 +49,11 @@ function clearCredentials() {
 
 function toastError(error: ApiErrorShape) {
   const msg = error?.response?.data?.detail || error?.message || '请求失败'
-  ElMessage.error(typeof msg === 'string' ? msg : '请求失败')
+  const rid = String(
+    error?.response?.data?.request_id || error?.response?.headers?.['x-request-id'] || '',
+  )
+  const text = typeof msg === 'string' ? msg : '请求失败'
+  ElMessage.error(rid ? `${text}（追踪号：${rid.slice(0, 16)}）` : text)
 }
 
 /** 跳错误页（幂等）：当前已是同一错误页、或同码跳转正在进行时不重复导航 */
@@ -117,7 +121,13 @@ client.interceptors.response.use(
 
     const policy = resolveErrorPolicy({ status, method, skipErrorPage: config?.meta?.skipErrorPage === true })
     if (policy === 'page' && status != null) {
-      goErrorPage(status, { from: normalizeRedirect(router.currentRoute.value.fullPath) })
+      const rid = String(
+        response?.data?.request_id || response?.headers?.['x-request-id'] || '',
+      )
+      goErrorPage(status, {
+        from: normalizeRedirect(router.currentRoute.value.fullPath),
+        ...(rid ? { requestId: rid } : {}),
+      })
     } else if (policy === 'toast') {
       toastError(error)
     }
