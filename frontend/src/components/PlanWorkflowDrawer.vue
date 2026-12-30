@@ -31,12 +31,13 @@
           <el-step title="复测完成" />
         </el-steps>
         <!-- 下一步推荐动作：按当前阶段推导，可直接点击跳转 -->
-        <div v-if="nextAction" class="mt-3 flex items-center gap-2 text-sm">
+        <div v-if="nextAction" class="mt-3 flex flex-wrap items-center gap-2 text-sm">
           <el-icon class="text-brand-500 shrink-0" :size="14"><Right /></el-icon>
           <span class="text-gray-500">下一步：</span>
           <el-button size="small" type="primary" plain @click="nextAction.action">
             {{ nextAction.label }}
           </el-button>
+          <span v-if="nextAction.hint" class="text-xs text-gray-400">{{ nextAction.hint }}</span>
         </div>
       </el-card>
 
@@ -56,7 +57,9 @@
       </el-alert>
 
       <!-- 信息区 + 认领区 -->
-      <el-card shadow="never">
+      <el-card shadow="never" class="transition-shadow duration-300"
+               :class="{ 'ring-2 ring-brand-300': reportAreaHighlighted }"
+               ref="reportCardRef">
         <div class="flex items-center flex-wrap gap-x-6 gap-y-2 text-sm">
           <span><span class="text-gray-400 mr-1">测试类型</span>{{ plan.test_type || '-' }}</span>
           <span><span class="text-gray-400 mr-1">所属部门</span>{{ plan.department || '-' }}</span>
@@ -395,7 +398,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
@@ -566,7 +569,7 @@ const stepActive = computed(() => {
 })
 
 /** 下一步推荐动作：按当前阶段推导，可直接点击执行对应操作 */
-const nextAction = computed<{ label: string; action: () => void } | null>(() => {
+const nextAction = computed<{ label: string; action: () => void; hint?: string } | null>(() => {
   const s = plan.value?.status
   if (!plan.value || s == null) return null
   // 未认领 / 已认领但尚无漏洞时当前账号未认领：先认领（仅认领者可录入漏洞）
@@ -581,11 +584,15 @@ const nextAction = computed<{ label: string; action: () => void } | null>(() => 
   if ((s === 20 || s === 30 || s === 40) && vulns.value.length && !plan.value.reports?.length && canOperate.value) {
     return { label: '生成报告', action: toggleGenForm }
   }
-  // 有报告但未发起复测：发起复测
+  // 有报告但未发起复测 / 复测未通过：引导到报告区对具体报告发起，避免顶部按钮误以初测报告为源产生分叉
   if ((s === 30 || s === 40 || s === 65) && plan.value.reports?.length && canOperate.value) {
     const firstReport = plan.value.reports[0]
     if (s === 65 || (firstReport && firstReport.retest_state === 'none')) {
-      return { label: '发起复测', action: () => openStartRetest(firstReport.id) }
+      return {
+        label: '前往报告区发起复测',
+        hint: '复测需指定源报告，请在下方报告区对最新一轮报告点击「发起下一轮复测」，避免误从历史报告分叉',
+        action: focusReportArea,
+      }
     }
   }
   // 复测中 / 复测未通过：处理复测漏洞
@@ -787,6 +794,26 @@ const editDialogVisible = ref(false)
 const editingVulnId = ref<number | null>(null)
 const retestDialogVisible = ref(false)
 const retestSrcReportId = ref<number | null>(null)
+const reportCardRef = ref<{ $el?: HTMLElement } | HTMLElement | null>(null)
+const reportAreaHighlighted = ref(false)
+let reportHighlightTimer: ReturnType<typeof setTimeout> | null = null
+
+/** 顶部步骤条不代选源报告，滚动并高亮报告区，引导用户在具体报告上发起复测 */
+async function focusReportArea() {
+  await nextTick()
+  const raw = reportCardRef.value
+  const el = raw instanceof HTMLElement ? raw : raw?.$el
+  if (el && typeof el.scrollIntoView === 'function') {
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+  reportAreaHighlighted.value = true
+  if (reportHighlightTimer) clearTimeout(reportHighlightTimer)
+  reportHighlightTimer = setTimeout(() => { reportAreaHighlighted.value = false }, 1800)
+}
+
+onBeforeUnmount(() => {
+  if (reportHighlightTimer) clearTimeout(reportHighlightTimer)
+})
 
 const pendingVulns = computed(() => vulns.value.filter((v) => v.status === 55))
 const pendingCount = computed(() => pendingVulns.value.length)

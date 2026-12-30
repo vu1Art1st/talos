@@ -1089,7 +1089,14 @@ export interface PlanStats {
   est_mandays_total?: number
   actual_mandays_total?: number
   remaining_est_mandays?: number
-  vulns_by_month?: { month: string; count: number }[]
+  vulns_by_month?: {
+    month: string
+    count: number
+    critical?: number
+    high?: number
+    medium?: number
+    low?: number
+  }[]
 }
 
 /** 工单看板时间粒度 */

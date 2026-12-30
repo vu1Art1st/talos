@@ -11,107 +11,141 @@
         </el-button>
       </div>
 
-      <div class="grid grid-cols-1 md:grid-cols-3 gap-x-6 gap-y-3 text-sm">
-        <div>
-          <div class="text-xs mb-1" style="color: var(--tl-text-3)">计划名称</div>
-          <div>{{ plan?.plan_name || '-' }}</div>
-        </div>
-        <div>
-          <div class="text-xs mb-1" style="color: var(--tl-text-3)">测试系统</div>
-          <div>{{ plan?.system_name || '-' }}</div>
-        </div>
-        <div>
-          <div class="text-xs mb-1" style="color: var(--tl-text-3)">测试类型</div>
-          <div>{{ plan?.test_type || '-' }}</div>
-        </div>
-        <div>
-          <div class="text-xs mb-1" style="color: var(--tl-text-3)">所属部门</div>
-          <div>{{ plan?.department || '-' }}</div>
-        </div>
-        <div>
-          <div class="text-xs mb-1" style="color: var(--tl-text-3)">工单ID</div>
-          <div class="font-mono">{{ plan?.ticket_id || '-' }}</div>
-        </div>
-        <div>
-          <div class="text-xs mb-1" style="color: var(--tl-text-3)">测试状态</div>
-          <div>
-            <span v-if="plan" class="tl-tag" :style="planStatusSoftStyle(plan.status)">
-              {{ statusMap?.[plan.status] ?? plan.status }}
-            </span>
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+        <!-- 基础信息 -->
+        <el-card shadow="never">
+          <template #header>基础信息</template>
+          <div class="info-grid">
+            <div class="col-span-2">
+              <div class="info-label">计划名称</div>
+              <div class="info-value">{{ plan?.plan_name || '-' }}</div>
+            </div>
+            <div>
+              <div class="info-label">工单ID</div>
+              <div class="info-value font-mono">{{ plan?.ticket_id || '-' }}</div>
+            </div>
+            <div>
+              <div class="info-label">测试系统</div>
+              <div class="info-value">{{ plan?.system_name || '-' }}</div>
+            </div>
+            <div>
+              <div class="info-label">测试类型</div>
+              <div class="info-value">{{ plan?.test_type || '-' }}</div>
+            </div>
+            <div>
+              <div class="info-label">所属部门</div>
+              <div class="info-value">{{ plan?.department || '-' }}</div>
+            </div>
+            <div>
+              <div class="info-label">测试状态</div>
+              <span v-if="plan" class="tl-tag" :style="planStatusSoftStyle(plan.status)">
+                {{ statusMap?.[plan.status] ?? plan.status }}
+              </span>
+              <span v-else>-</span>
+            </div>
+            <div>
+              <div class="info-label">测试人员</div>
+              <div class="info-value">
+                <template v-if="plan?.testers?.length">
+                  {{ plan.testers.map((u) => u.realname || u.username).join('、') }}
+                </template>
+                <span v-else class="text-gray-400">未认领</span>
+              </div>
+            </div>
           </div>
-        </div>
-        <div>
-          <div class="text-xs mb-1" style="color: var(--tl-text-3)">工单提起</div>
-          <div>{{ plan?.ticket_time || '-' }}</div>
-        </div>
-        <div>
-          <div class="text-xs mb-1" style="color: var(--tl-text-3)">需求接收</div>
-          <div>{{ plan?.receive_time || '-' }}</div>
-        </div>
-        <div>
-          <div class="text-xs mb-1" style="color: var(--tl-text-3)">初测完成</div>
-          <div>{{ plan?.first_test_done_time || '-' }}</div>
-        </div>
-        <div>
-          <div class="text-xs mb-1" style="color: var(--tl-text-3)">复测通知</div>
-          <div>{{ plan?.retest_notice_time || '-' }}</div>
-        </div>
-        <div>
-          <div class="text-xs mb-1" style="color: var(--tl-text-3)">复测完成</div>
-          <div>{{ plan?.retest_done_time || '-' }}</div>
-        </div>
-        <div>
-          <div class="text-xs mb-1" style="color: var(--tl-text-3)">测试人员</div>
-          <div>
-            <span v-if="plan?.testers?.length">
-              {{ plan.testers.map((u) => u.realname || u.username).join('、') }}
-            </span>
-            <span v-else class="text-gray-400">未认领</span>
+        </el-card>
+
+        <!-- 时间节点 -->
+        <el-card shadow="never">
+          <template #header>
+            <div class="flex items-center">
+              <span>时间节点</span>
+              <div class="flex-1" />
+              <span class="text-xs font-normal text-gray-400">复测轮数：{{ plan?.retest_round_count ?? 0 }} 轮</span>
+            </div>
+          </template>
+          <div class="info-grid info-grid-2">
+            <div>
+              <div class="info-label">工单提起</div>
+              <div class="info-value">{{ fmtDate(plan?.ticket_time) }}</div>
+            </div>
+            <div>
+              <div class="info-label">需求接收</div>
+              <div class="info-value">{{ fmtDate(plan?.receive_time) }}</div>
+            </div>
+            <div>
+              <div class="info-label">初测完成</div>
+              <div class="info-value">{{ fmtDate(plan?.first_test_done_time) }}</div>
+            </div>
+            <div>
+              <div class="info-label">复测通知</div>
+              <div class="info-value">{{ fmtDate(plan?.retest_notice_time) }}</div>
+            </div>
+            <div>
+              <div class="info-label">复测完成</div>
+              <div class="info-value" :class="{ 'text-gray-400': !plan?.retest_done_time }">
+                {{ fmtDate(plan?.retest_done_time) }}
+              </div>
+            </div>
+            <div>
+              <div class="info-label">漏洞 / 报告</div>
+              <div class="info-value">{{ plan?.vuls?.length ?? 0 }} / {{ plan?.reports?.length ?? 0 }}</div>
+            </div>
           </div>
-        </div>
-        <div v-if="plan?.asset_ids?.length" class="col-span-3">
-          <div class="text-xs mb-1" style="color: var(--tl-text-3)">关联资产</div>
-          <div>{{ assetLabels.length ? assetLabels.join('、') : plan.asset_ids.join('、') }}</div>
-        </div>
-        <div class="col-span-3">
-          <div class="text-xs mb-1" style="color: var(--tl-text-3)">漏洞统计</div>
-          <div class="flex flex-wrap gap-2">
-            <span class="tl-tag" :style="levelSoftStyle(10)">超危 {{ plan?.stat_critical ?? 0 }}</span>
-            <span class="tl-tag" :style="levelSoftStyle(20)">高危 {{ plan?.stat_high ?? 0 }}</span>
-            <span class="tl-tag" :style="levelSoftStyle(30)">中危 {{ plan?.stat_medium ?? 0 }}</span>
-            <span class="tl-tag" :style="levelSoftStyle(40)">低危 {{ plan?.stat_low ?? 0 }}</span>
-          </div>
-        </div>
-        <div>
-          <div class="text-xs mb-1" style="color: var(--tl-text-3)">预估人天</div>
-          <div>{{ plan?.est_mandays ?? 0 }}</div>
-        </div>
-        <div>
-          <div class="text-xs mb-1" style="color: var(--tl-text-3)">实际人天</div>
-          <div>{{ plan?.actual_mandays ?? 0 }}</div>
-        </div>
-        <div>
-          <div class="text-xs mb-1" style="color: var(--tl-text-3)">复测轮数</div>
-          <div>{{ plan?.retest_round_count ?? 0 }} 轮</div>
-        </div>
-        <div>
-          <div class="text-xs mb-1" style="color: var(--tl-text-3)">漏洞 / 报告</div>
-          <div>{{ plan?.vuls?.length ?? 0 }} / {{ plan?.reports?.length ?? 0 }}</div>
-        </div>
-        <div v-if="plan?.target_urls?.length" class="col-span-3">
-          <div class="text-xs mb-1" style="color: var(--tl-text-3)">被测系统URL</div>
-          <div class="break-all">{{ plan.target_urls.join('、') }}</div>
-        </div>
-        <div v-if="plan?.detail" class="col-span-3">
-          <div class="text-xs mb-1" style="color: var(--tl-text-3)">详细描述</div>
-          <div class="whitespace-pre-wrap">{{ plan.detail }}</div>
-        </div>
+        </el-card>
       </div>
+
+      <!-- 关联资产与目标 -->
+      <el-card shadow="never" class="mt-3.5">
+        <template #header>关联资产与目标</template>
+        <div class="info-label">关联资产</div>
+        <div v-if="plan?.asset_ids?.length" class="flex flex-wrap gap-2 mb-3.5">
+          <span v-for="(label, i) in assetDisplayLabels" :key="`${i}-${label}`"
+                class="tl-tag" :style="softStyle(STAT_CARD_COLORS.gray)">
+            {{ label }}
+          </span>
+        </div>
+        <div v-else class="text-sm text-gray-400 mb-3.5">未关联资产</div>
+
+        <div class="info-label">被测系统 URL</div>
+        <div v-if="plan?.target_urls?.length" class="flex flex-col gap-1 mb-3.5">
+          <span v-for="url in plan.target_urls" :key="url" class="text-sm break-all" style="color: var(--tl-accent)">
+            {{ url }}
+          </span>
+        </div>
+        <div v-else class="text-sm text-gray-400 mb-3.5">-</div>
+
+        <div class="info-label">详细描述</div>
+        <div class="text-sm whitespace-pre-wrap" :class="{ 'text-gray-400': !plan?.detail }">
+          {{ plan?.detail || '-' }}
+        </div>
+      </el-card>
+
+      <!-- 漏洞与投入 -->
+      <el-card shadow="never" class="mt-3.5" body-style="padding: 0">
+        <template #header>漏洞与投入</template>
+        <div class="p-3.5 grid grid-cols-2 md:grid-cols-4 gap-3">
+          <StatCard label="超危" :value="plan?.stat_critical ?? 0" :color="solidColor(levelColor(10))" />
+          <StatCard label="高危" :value="plan?.stat_high ?? 0" :color="solidColor(levelColor(20))" />
+          <StatCard label="中危" :value="plan?.stat_medium ?? 0" :color="solidColor(levelColor(30))" />
+          <StatCard label="低危" :value="plan?.stat_low ?? 0" :color="solidColor(levelColor(40))" />
+        </div>
+        <div class="info-footer">
+          <span>预估人天：<strong>{{ plan?.est_mandays ?? 0 }}</strong></span>
+          <span>实际人天：<strong>{{ plan?.actual_mandays ?? 0 }}</strong></span>
+          <span v-if="(plan?.est_mandays ?? 0) > 0">
+            预估偏差：<strong>{{ Number(((plan?.actual_mandays ?? 0) - (plan?.est_mandays ?? 0)).toFixed(2)) }}</strong>
+          </span>
+          <span v-if="mandaysAuto" class="ml-auto">实际人天由初测报告周期自动计算</span>
+        </div>
+      </el-card>
     </div>
 
     <!-- 表单模式：新增（create）/ 抽屉内编辑（edit） -->
     <div v-else>
+      <el-card shadow="never" class="form-single-card" body-style="padding: 14px 18px 6px">
       <el-form ref="formRef" :model="form" :rules="planRules" label-width="90px">
+        <div class="form-sec-h">基础与归属</div>
         <div class="grid grid-cols-1 md:grid-cols-2 gap-x-4">
           <el-form-item label="计划名称" prop="plan_name">
             <el-input v-model="form.plan_name" placeholder="与测试系统区分的渗透测试工单名称" />
@@ -172,6 +206,16 @@
               </el-button>
             </div>
           </el-form-item>
+          <el-form-item v-if="form.id" label="状态说明" class="md:col-span-2">
+            <div class="text-xs text-gray-400 leading-7">
+              <template v-if="forceStatusUnlocked">状态已解锁，保存后将记录人工强制修改审计</template>
+              <template v-else>测试状态由业务流程自动流转；如需纠错请点击「强制修改」</template>
+            </div>
+          </el-form-item>
+        </div>
+
+        <div class="form-sec-h">时间与工作量</div>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-x-4">
           <el-form-item label="工单提起" prop="ticket_time">
             <el-date-picker v-model="form.ticket_time" type="date" value-format="YYYY-MM-DD" class="!w-full" />
           </el-form-item>
@@ -187,18 +231,6 @@
           <el-form-item label="复测完成">
             <el-date-picker v-model="form.retest_done_time" type="date" value-format="YYYY-MM-DD" class="!w-full" />
           </el-form-item>
-          <el-form-item label="超危数">
-            <el-input-number v-model="form.stat_critical" :min="0" class="!w-full" :disabled="statsAuto" />
-          </el-form-item>
-          <el-form-item label="高危数">
-            <el-input-number v-model="form.stat_high" :min="0" class="!w-full" :disabled="statsAuto" />
-          </el-form-item>
-          <el-form-item label="中危数">
-            <el-input-number v-model="form.stat_medium" :min="0" class="!w-full" :disabled="statsAuto" />
-          </el-form-item>
-          <el-form-item label="低危数">
-            <el-input-number v-model="form.stat_low" :min="0" class="!w-full" :disabled="statsAuto" />
-          </el-form-item>
           <el-form-item label="预估人天" prop="est_mandays">
             <el-input-number v-model="form.est_mandays" :min="0" :precision="1" :step="0.5" class="!w-full" />
           </el-form-item>
@@ -211,21 +243,34 @@
                          @click="onCancelMandays">取消修正</el-button>
             </div>
           </el-form-item>
+          <div v-if="mandaysAuto && !form.actual_mandays_override" class="form-sec-note md:col-span-2">
+            有关联初测报告，实际人天由系统按初测报告测试周期自动计算（复测报告不计入）
+          </div>
+          <div v-else-if="mandaysAuto && form.actual_mandays_override" class="form-sec-note md:col-span-2">
+            已手动修正实际人天，不再随初测报告自动更新；点击「取消修正」恢复系统自动计算
+          </div>
         </div>
-        <div v-if="mandaysAuto && !form.actual_mandays_override" class="text-xs text-gray-400 mb-2 pl-[100px]">
-          有关联初测报告，实际人天由系统按初测报告测试周期自动计算（复测报告不计入）
+
+        <div class="form-sec-h">
+          <span>漏洞等级统计</span>
+          <span v-if="statsAuto" class="text-xs font-normal" style="color: var(--tl-text-3)">已有关联漏洞，由系统自动重算</span>
         </div>
-        <div v-else-if="mandaysAuto && form.actual_mandays_override"
-             class="text-xs text-gray-400 mb-2 pl-[100px]">
-          已手动修正实际人天，不再随初测报告自动更新；点击「取消修正」恢复系统自动计算
+        <div class="grid grid-cols-2 md:grid-cols-4 gap-x-4">
+          <el-form-item label="超危数" label-width="68px">
+            <el-input-number v-model="form.stat_critical" :min="0" class="!w-full" :disabled="statsAuto" />
+          </el-form-item>
+          <el-form-item label="高危数" label-width="68px">
+            <el-input-number v-model="form.stat_high" :min="0" class="!w-full" :disabled="statsAuto" />
+          </el-form-item>
+          <el-form-item label="中危数" label-width="68px">
+            <el-input-number v-model="form.stat_medium" :min="0" class="!w-full" :disabled="statsAuto" />
+          </el-form-item>
+          <el-form-item label="低危数" label-width="68px">
+            <el-input-number v-model="form.stat_low" :min="0" class="!w-full" :disabled="statsAuto" />
+          </el-form-item>
         </div>
-        <div v-if="statsAuto" class="text-xs text-gray-400 mb-2 pl-[100px]">
-          已有关联漏洞，统计由系统按漏洞等级自动重算
-        </div>
-        <div v-if="form.id" class="text-xs text-gray-400 mb-2 pl-[100px]">
-          <template v-if="forceStatusUnlocked">状态已解锁，保存后将记录人工强制修改审计</template>
-          <template v-else>测试状态由业务流程自动流转；如需纠错请点击「强制修改」</template>
-        </div>
+
+        <div class="form-sec-h">漏扫基线与目标说明</div>
         <!-- 漏扫基线：必选其一，「创建」与「无漏扫基线」互斥，避免默认漏填 -->
         <el-form-item v-if="mode === 'create'" label="漏扫基线" prop="create_nonpen" class="!mb-4">
           <div class="w-full">
@@ -264,6 +309,7 @@
           <el-input v-model="form.detail" type="textarea" :rows="4" placeholder="数据来源等详细信息" />
         </el-form-item>
       </el-form>
+      </el-card>
 
       <div class="flex items-center gap-2 mt-2">
         <span v-if="saveState !== 'saved'" class="text-xs"
@@ -292,11 +338,15 @@ import { useAuthStore } from '../stores/auth'
 import { AUTOSAVE_STATE_LABEL, useAutosave } from '../composables/useAutosave'
 import { useAssetSelect } from '../composables/useAssetSelect'
 import { useDictOptions } from '../composables/useDictOptions'
-import { levelSoftStyle, nonpenItems, planStatusSoftStyle } from '../utils/colors'
+import {
+  levelColor, nonpenItems, planStatusSoftStyle, softStyle, solidColor, STAT_CARD_COLORS,
+} from '../utils/colors'
+import { fmtDate } from '../utils/format'
 import { assetUrls, cleanUrls, mergeUrls } from '../utils/urls'
 import { registerUnsavedGuard } from '../utils/unsavedGuard'
 import type { Asset, TestingPlan } from '../types'
 import AssetFormDialog from './AssetFormDialog.vue'
+import StatCard from './StatCard.vue'
 
 const props = withDefaults(defineProps<{
   plan?: TestingPlan | null
@@ -434,7 +484,10 @@ const departmentOptions = computed(() =>
   form.value.department && !departments.value.includes(form.value.department)
     ? [...departments.value, form.value.department]
     : departments.value)
-const assetLabels = computed(() => assetOptions.value.map((o) => o.label))
+const assetDisplayLabels = computed(() => {
+  if (!props.plan?.asset_ids?.length) return []
+  return assetOptions.value.length ? assetOptions.value.map((o) => o.label) : props.plan.asset_ids.map(String)
+})
 
 watch(nonpenChoice, (choice) => {
   const create = choice === 'create'
@@ -635,3 +688,65 @@ onBeforeUnmount(() => {
 
 defineExpose({ confirmLeave, hasUnsaved, openForceStatus, forceStatusUnlocked })
 </script>
+
+<style scoped>
+.info-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px 20px;
+}
+.form-sec-h {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--tl-text-strong);
+  border-bottom: 0.5px solid var(--tl-border);
+  padding-bottom: 8px;
+  margin-bottom: 10px;
+  margin-top: 6px;
+}
+.form-sec-h:first-child {
+  margin-top: 0;
+}
+.form-sec-note {
+  font-size: 12px;
+  color: var(--tl-text-3);
+  margin: -4px 0 10px 90px;
+}
+.info-grid-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.info-label {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--tl-text-3);
+  margin-bottom: 4px;
+}
+.info-value {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--tl-text-strong);
+  word-break: break-word;
+}
+.info-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  padding: 10px 16px;
+  border-top: 0.5px solid var(--tl-border);
+  background: var(--tl-surface-2);
+  font-size: 12px;
+  color: var(--tl-text-3);
+}
+.info-footer strong {
+  color: var(--tl-text-strong);
+}
+
+@media (max-width: 767px) {
+  .info-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+</style>

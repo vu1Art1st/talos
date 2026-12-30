@@ -71,9 +71,16 @@ def build_export_workbook(plans: list[TestingPlan], stats: dict) -> Workbook:
     for row in stats["by_status"]:
         ws2.append([row["name"], row["count"]])
     ws2.append([])
-    ws2.append(["月份", "漏洞数"])
+    ws2.append(["月份", "漏洞数", "严重", "高危", "中危", "低危"])
     for row in stats["vulns_by_month"]:
-        ws2.append([row["month"], row["count"]])
+        ws2.append([
+            row["month"],
+            row["count"],
+            row.get("critical", 0),
+            row.get("high", 0),
+            row.get("medium", 0),
+            row.get("low", 0),
+        ])
     return wb
 
 

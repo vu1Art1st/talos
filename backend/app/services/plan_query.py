@@ -598,21 +598,29 @@ async def _vulns_by_month(
     session: AsyncSession, cond: list, receive_from: str, receive_to: str
 ) -> list[dict]:
     """筛选后工单关联漏洞按提交月份聚合（应用层聚合，规避方言差异）。"""
-    monthly = _month_buckets(receive_from, receive_to)
-    submit_rows = (
+    buckets = _month_buckets(receive_from, receive_to)
+    monthly = {
+        month: {"month": month, "count": 0, "critical": 0, "high": 0, "medium": 0, "low": 0}
+        for month in buckets
+    }
+    level_keys = {10: "critical", 20: "high", 30: "medium", 40: "low"}
+    rows = (
         await session.execute(
-            select(Vul.submit_time).where(
+            select(Vul.submit_time, Vul.level).where(
                 Vul.testing_plan_id.in_(select(TestingPlan.id).where(*cond))
             )
         )
-    ).scalars().all()
-    for submit_time in submit_rows:
+    ).all()
+    for submit_time, level in rows:
         if submit_time is None:
             continue
         key = submit_time.strftime("%Y-%m")
         if key in monthly:
-            monthly[key] += 1
-    return [{"month": m, "count": c} for m, c in monthly.items()]
+            monthly[key]["count"] += 1
+            bucket_key = level_keys.get(level)
+            if bucket_key:
+                monthly[key][bucket_key] += 1
+    return [monthly[m] for m in sorted(monthly)]
 
 
 async def compute_plan_stats(

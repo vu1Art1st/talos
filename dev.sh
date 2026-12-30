@@ -156,11 +156,27 @@ echo "[dev] 依赖服务就绪：PostgreSQL(5432) / Redis(16379) 均在监听。
 PG_USER=""
 PG_PASSWORD=""
 PG_DB=""
+SECRET_KEY="${VP_SECRET_KEY:-}"
 if [ -f "$ROOT/.env" ]; then
   PG_USER=$(grep -E '^\s*POSTGRES_USER\s*=' "$ROOT/.env" | head -1 | cut -d= -f2- | tr -d '[:space:]')
   PG_PASSWORD=$(grep -E '^\s*POSTGRES_PASSWORD\s*=' "$ROOT/.env" | head -1 | cut -d= -f2- | tr -d '[:space:]')
   PG_DB=$(grep -E '^\s*POSTGRES_DB\s*=' "$ROOT/.env" | head -1 | cut -d= -f2- | tr -d '[:space:]')
+  if [ -z "$SECRET_KEY" ]; then
+    SECRET_KEY=$(sed -n 's/^[[:space:]]*VP_SECRET_KEY[[:space:]]*=[[:space:]]*//p' "$ROOT/.env" | head -1 \
+      | sed -e 's/[[:space:]\r]*$//' -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/")
+  fi
 fi
+if [ "${#SECRET_KEY}" -lt 32 ]; then
+  SECRET_KEY=$(python3 -c 'import secrets; print(secrets.token_hex(32))' 2>/dev/null \
+    || python -c 'import secrets; print(secrets.token_hex(32))')
+  if grep -qE '^\s*VP_SECRET_KEY\s*=' "$ROOT/.env" 2>/dev/null; then
+    sed -i "s/^\s*VP_SECRET_KEY\s*=.*/VP_SECRET_KEY=$SECRET_KEY/" "$ROOT/.env"
+  else
+    printf '\nVP_SECRET_KEY=%s\n' "$SECRET_KEY" >> "$ROOT/.env"
+  fi
+  echo "[dev] 已生成 32 字节随机 VP_SECRET_KEY 并写入根目录 .env"
+fi
+export VP_SECRET_KEY="$SECRET_KEY"
 if [ -z "$PG_USER" ] || [ -z "$PG_PASSWORD" ]; then
   echo "[dev] ⚠ 无法从仓库根目录 .env 解析 POSTGRES_USER / POSTGRES_PASSWORD！"
   echo "[dev] 请确认 .env 存在且包含这两项（与 docker-compose 部署共用同一份凭据）。"

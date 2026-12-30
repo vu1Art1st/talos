@@ -20,50 +20,64 @@
         </el-tab-pane>
 
         <el-tab-pane label="测试流程" name="flow">
-          <div class="flex flex-col gap-4">
-            <!-- 测试项流转 -->
-            <el-card v-for="t in nonpenItems()" :key="t.key" shadow="never"
-                     :class="{ 'item-flow-ignored': isIgnored(t.key) }">
-              <div class="flex items-center gap-2 mb-3">
-                <el-icon :size="16" style="color: var(--el-color-primary)"><component :is="itemIcon(t.key)" /></el-icon>
-                <span class="font-medium">{{ t.name }}</span>
-                <span class="tl-tag" :style="softStyle(nonpenItemMeta(statusOf(t.key)).color)">
-                  {{ nonpenItemMeta(statusOf(t.key)).label }}
-                </span>
-                <div class="flex-1" />
-                <span v-if="!isIgnored(t.key)" class="text-xs" style="color: var(--tl-text-3)">
-                  初测 <b>{{ itemOf(t.key).first_times ?? 0 }}</b> 次，复测 <b>{{ itemOf(t.key).retest_times ?? 0 }}</b> 次
-                </span>
-                <span v-else class="text-xs" style="color: var(--tl-text-3)">不参与统计</span>
-              </div>
+          <div class="flex flex-col gap-3.5">
+            <el-card shadow="never" body-style="padding: 0">
+              <template #header>
+                <div class="flex items-center justify-between flex-wrap gap-2">
+                  <span>测试项进度矩阵</span>
+                  <span class="text-xs font-normal" style="color: var(--tl-text-3)">
+                    参与统计 {{ activeItems.length }} / {{ nonpenItems().length }} 项
+                    ，初测累计 {{ totalFirstTimes }} 次，复测累计 {{ totalRetestTimes }} 次
+                  </span>
+                </div>
+              </template>
 
-              <!-- 步骤条：忽略项灰度占位，不显示进度 -->
-              <div v-if="isIgnored(t.key)" class="steps mb-3">
-                <div class="step-placeholder">已忽略，不参与统计</div>
-              </div>
-              <div v-else class="steps mb-3">
-                <template v-for="(s, i) in FLOW_STATES" :key="s.key">
-                  <div v-if="i > 0" class="step-line" :class="stepClass(t.key, s.key)" />
-                  <div class="step" :class="stepClass(t.key, s.key)">
-                    <div class="dot">
-                      <el-icon v-if="stepClass(t.key, s.key) === 'done'" :size="12"><Check /></el-icon>
-                      <template v-else>{{ i + 1 }}</template>
-                    </div>
-                    <div class="step-label">{{ s.label }}</div>
+              <!-- 紧凑矩阵行：左名称与状态，中五段进度条，右流转操作 -->
+              <div v-for="t in nonpenItems()" :key="t.key"
+                   class="matrix-row"
+                   :class="{ 'matrix-row-ignored': isIgnored(t.key) }"
+                   :data-item-key="t.key">
+                <div class="min-w-0">
+                  <div class="font-semibold" style="color: var(--tl-text-strong)">{{ t.name }}</div>
+                  <div class="text-xs mt-0.5 mb-1.5 truncate" style="color: var(--tl-text-3)" :title="t.desc">
+                    {{ t.desc }}
                   </div>
-                </template>
-              </div>
+                  <span class="tl-tag" :style="softStyle(nonpenItemMeta(statusOf(t.key)).color)">
+                    {{ nonpenItemMeta(statusOf(t.key)).label }}
+                  </span>
+                </div>
 
-              <div class="flex gap-2 flex-wrap">
-                <el-button v-for="action in actionsOf(t.key)" :key="action" size="small"
-                           :type="buttonType(action)"
-                           :plain="action !== 'ignore' && action !== 'unignore' && action !== 'direct_done' && action !== 'fail'"
-                           :disabled="acting === action"
-                           @click="doAction(t.key, action)">
-                  {{ nonpenActionLabel(action) }}
-                </el-button>
+                <div class="min-w-0">
+                  <template v-if="!isIgnored(t.key)">
+                    <div class="progress-seg" role="progressbar" :aria-label="`${t.name}进度`">
+                      <div v-for="s in FLOW_STATES" :key="s.key" class="seg"
+                           :class="stepClass(t.key, s.key) === 'done' ? 'done' : stepClass(t.key, s.key) === 'current' ? 'cur' : ''" />
+                    </div>
+                    <div class="flex justify-between flex-wrap gap-2 text-xs mt-2" style="color: var(--tl-text-3)">
+                      <span>初测 {{ itemOf(t.key).first_times ?? 0 }} 次 / 复测 {{ itemOf(t.key).retest_times ?? 0 }} 次</span>
+                      <span v-if="statusOf(t.key) === 'retest_done'">已完成全部阶段</span>
+                      <span v-else :style="{ color: 'var(--amber-11)' }">当前：{{ currentStageLabel(t.key) }}</span>
+                    </div>
+                  </template>
+                  <span v-else class="text-xs" style="color: var(--tl-text-3)">已忽略，不参与统计与闭环判定</span>
+                </div>
+
+                <div class="matrix-actions">
+                  <el-button v-for="action in actionsOf(t.key)" :key="action" size="small"
+                             :type="buttonType(action)"
+                             :plain="action !== 'ignore' && action !== 'unignore' && action !== 'direct_done' && action !== 'fail'"
+                             :disabled="acting === action"
+                             @click="doAction(t.key, action)">
+                    {{ nonpenActionLabel(action) }}
+                  </el-button>
+                </div>
               </div>
             </el-card>
+
+            <div class="matrix-summary-bar">
+              <span>进度：{{ retestDoneCount }} / {{ activeItems.length }} 项已复测完成</span>
+              <span style="color: var(--tl-text-3)">未忽略测试项全部达到「复测完成」后闭环</span>
+            </div>
           </div>
         </el-tab-pane>
       </el-tabs>
@@ -75,7 +89,6 @@
 import { computed, ref, watch } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Check, Connection, Key, Monitor } from '@element-plus/icons-vue'
 import client from '../api/client'
 import { nonpenActionLabel, nonpenActions, nonpenItemMeta, nonpenItems, softStyle } from '../utils/colors'
 import type { NonpenPlan, PlanDrawerTab } from '../types'
@@ -140,6 +153,17 @@ async function onInfoSaved() {
 const itemOf = (key: string) => plan.value?.items?.[key] ?? { status: 'not_started', first_times: 0, retest_times: 0 }
 const statusOf = (key: string) => itemOf(key).status || 'not_started'
 const isIgnored = (key: string) => statusOf(key) === 'ignored'
+const activeItems = computed(() => nonpenItems().filter((t) => !isIgnored(t.key)))
+const retestDoneCount = computed(() =>
+  activeItems.value.filter((t) => statusOf(t.key) === 'retest_done').length)
+const totalFirstTimes = computed(() =>
+  activeItems.value.reduce((sum, t) => sum + (itemOf(t.key).first_times ?? 0), 0))
+const totalRetestTimes = computed(() =>
+  activeItems.value.reduce((sum, t) => sum + (itemOf(t.key).retest_times ?? 0), 0))
+function currentStageLabel(itemKey: string): string {
+  const st = FLOW_STATES.find((s) => s.key === statusOf(itemKey))
+  return st?.label ?? nonpenItemMeta(statusOf(itemKey)).label
+}
 
 // 忽略项仅提供「取消忽略」；「复测完成」仅提供置回未开始
 const actionsOf = (key: string) => {
@@ -163,12 +187,6 @@ function buttonType(action: string) {
   if (action === 'fail' || action === 'direct_done') return 'warning'
   if (action === 'unignore' || action === 'reset') return 'info'
   return 'primary'
-}
-
-function itemIcon(key: string) {
-  if (key === 'baseline') return Key
-  if (key === 'host') return Monitor
-  return Connection
 }
 
 async function doAction(itemKey: string, action: string) {
@@ -215,73 +233,66 @@ watch(
 </script>
 
 <style scoped>
-/* 忽略项：整行灰度弱化（保留位置） */
-.item-flow-ignored {
-  opacity: 0.55;
-  filter: grayscale(1);
-}
-
-/* 自定义步骤条 */
-.steps {
-  display: flex;
-  align-items: flex-start;
-}
-.step {
-  display: flex;
-  flex-direction: column;
+.matrix-row {
+  display: grid;
+  grid-template-columns: 210px minmax(0, 1fr) auto;
+  gap: 16px;
   align-items: center;
-  gap: 4px;
-  width: 64px;
-  flex: none;
+  padding: 14px 16px;
+  border-bottom: 0.5px solid var(--tl-border);
 }
-.step .dot {
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 12px;
-  color: var(--tl-text-3);
+.matrix-row:last-child {
+  border-bottom: 0;
+}
+.matrix-row-ignored {
   background: var(--tl-surface-2);
-  border:  0.5px solid var(--tl-border);
 }
-.step.done .dot {
-  background: var(--tl-success);
-  border-color: var(--tl-success);
-  color: var(--tl-on-primary);
+.matrix-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
 }
-.step.current .dot {
-  background: var(--el-color-primary);
-  border-color: var(--el-color-primary);
-  color: var(--tl-on-primary);
-  font-weight: 600;
+.matrix-actions .el-button {
+  margin-left: 0;
 }
-.step-label {
-  font-size: 12px;
-  color: var(--tl-text-3);
-  white-space: nowrap;
+.progress-seg {
+  display: flex;
+  gap: 4px;
+  align-items: center;
 }
-.step.current .step-label {
-  color: var(--el-color-primary);
-  font-weight: 500;
-}
-.step-line {
+.seg {
+  height: 6px;
   flex: 1;
-  height: 2px;
-  margin-top: 12px;
-  background: var(--tl-border);
-  min-width: 12px;
-}
-.step-line.done { background: var(--tl-success); }
-
-.step-placeholder {
-  width: 100%;
-  text-align: center;
-  font-size: 12px;
-  color: var(--tl-text-3);
-  padding: 12px 0;
-  border:  0.5px dashed var(--tl-border);
   border-radius: 4px;
+  background: var(--tl-surface-3);
+}
+.seg.done {
+  background: var(--el-color-primary);
+}
+.seg.cur {
+  background: var(--amber-9);
+}
+.matrix-summary-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 0.5px solid var(--el-color-primary-light-5);
+  border-radius: 8px;
+  background: var(--el-color-primary-light-9);
+  font-size: 12px;
+}
+
+@media (max-width: 900px) {
+  .matrix-row {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+  .matrix-actions {
+    justify-content: flex-start;
+  }
 }
 </style>

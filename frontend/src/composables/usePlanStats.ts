@@ -4,8 +4,8 @@ import * as echarts from 'echarts'
 import client from '../api/client'
 import { useThemeStore } from '../stores/theme'
 import type { PlanStats, QueryParams } from '../types'
-import { chartNeutral, chartPalette, chartThemeName } from '../utils/chartTheme'
-import { STAT_CARD_COLORS } from '../utils/colors'
+import { chartColorFor, chartNeutral, chartThemeName } from '../utils/chartTheme'
+import { levelColor, levelName, STAT_CARD_COLORS } from '../utils/colors'
 
 /** 统计面板可选维度（与后端 `GET /testing-plans/stats` 返回字段一致） */
 export const DIMENSIONS = [
@@ -94,19 +94,45 @@ export function usePlanStats(getFilterParams: () => QueryParams) {
     }
     const rows = stats.value.vulns_by_month ?? []
     const neutral = chartNeutral(theme.dark)
-    const [, sky] = chartPalette(theme.dark)
+    // 等级柱颜色取 /meta 下发的 vul_level 语义色（与列表徽章一致），总量折线取中性深色做对照
+    const levelSeries = [
+      { lv: 10, key: 'critical' as const },
+      { lv: 20, key: 'high' as const },
+      { lv: 30, key: 'medium' as const },
+      { lv: 40, key: 'low' as const },
+    ]
+    const totalColor = neutral.text
     monthChart.setOption({
       animationDuration: 0,
       animationDurationUpdate: 0,
-      tooltip: { trigger: 'axis' },
-      grid: { left: 40, right: 16, top: 30, bottom: 72 },
-      title: { text: '按月漏洞数', textStyle: { fontSize: 12, fontWeight: 'normal', color: neutral.muted } },
+      tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+      legend: { top: 0, right: 0 },
+      grid: { left: 40, right: 16, top: 42, bottom: 64 },
+      title: { text: '按月漏洞数与总量对比', textStyle: { fontSize: 12, fontWeight: 'normal', color: neutral.muted } },
       xAxis: {
         type: 'category', data: rows.map((r) => r.month),
-        axisLabel: { rotate: 45, fontSize: 12, hideOverlap: true },
+        axisLabel: { rotate: 30, fontSize: 12, hideOverlap: true },
       },
       yAxis: { type: 'value', minInterval: 1 },
-      series: [{ type: 'bar', data: rows.map((r) => r.count), itemStyle: { color: sky }, barMaxWidth: 32 }],
+      series: [
+        ...levelSeries.map(({ lv, key }) => ({
+          name: levelName(lv),
+          type: 'bar' as const,
+          barMaxWidth: 16,
+          itemStyle: { color: chartColorFor(levelColor(lv), theme.dark), borderRadius: [3, 3, 0, 0] },
+          data: rows.map((r) => r[key] ?? 0),
+        })),
+        {
+          name: '总量',
+          type: 'line' as const,
+          smooth: false,
+          symbolSize: 6,
+          lineStyle: { width: 2, type: 'dashed' as const, color: totalColor },
+          itemStyle: { color: totalColor },
+          label: { show: true, position: 'top' as const, color: totalColor, fontSize: 11 },
+          data: rows.map((r) => r.count),
+        },
+      ],
     })
     monthChart.resize()
   }

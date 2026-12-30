@@ -99,4 +99,30 @@ describe('NonpenPlanInfoPanel 漏扫工单信息面板', () => {
     expect(putMock).not.toHaveBeenCalled()
     wrapper.unmount()
   })
+
+  it('只读模式按基础信息 / 时间节点概览 / 资产说明分区渲染并展示三张测试项卡片', async () => {
+    const wrapper = mountPanel('view')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('基础信息')
+    expect(wrapper.text()).toContain('时间节点与执行概览')
+    expect(wrapper.text()).toContain('关联资产与说明')
+    expect(wrapper.text()).toContain('参与统计 2 / 3 项')
+    expect(wrapper.findAllComponents({ name: 'StatCard' }).length).toBe(3)
+    wrapper.unmount()
+  })
+
+  it('新增表单使用轻分组单卡并标注各测试项纳入统计 / 忽略', async () => {
+    const wrapper = mountPanel('create', null)
+    await flushPromises()
+
+    expect(wrapper.find('.form-single-card').exists()).toBe(true)
+    expect(wrapper.text()).toContain('基础信息')
+    expect(wrapper.text()).toContain('扫描测试项')
+    const vm = wrapper.vm as unknown as { form: { test_items: string[] } }
+    vm.form.test_items = ['baseline']
+    await flushPromises()
+    expect(wrapper.text()).toContain('纳入统计')
+    wrapper.unmount()
+  })
 })

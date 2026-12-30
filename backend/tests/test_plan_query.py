@@ -137,6 +137,31 @@ async def test_period_filter_includes_retest_actions(client: AsyncClient, auth: 
     assert resp.json()["total_plans"] == 2
 
 
+async def test_vulns_by_month_breaks_down_by_level(client: AsyncClient, auth: dict):
+    """月度漏洞统计：返回各等级分项且合计等于总量 count。"""
+    dept = "月度等级统计专用部门"
+    plan_id = await _new_plan(client, auth, "月度等级统计系统", department=dept)
+    for lv in (10, 10, 20, 30, 30, 30, 40):
+        resp = await client.post(
+            "/api/v1/vulns/batch", headers=auth,
+            json={"asset_ids": [], "vulns": [{"title": f"等级{lv}漏洞", "level": lv, "testing_plan_id": plan_id}]},
+        )
+        assert resp.status_code == 200, resp.text
+
+    month = tznow().strftime("%Y-%m")
+    resp = await client.get(
+        "/api/v1/testing-plans/stats", headers=auth,
+        params={"department": dept},
+    )
+    assert resp.status_code == 200, resp.text
+    rows = [r for r in resp.json()["vulns_by_month"] if r["count"] > 0]
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["month"] == month
+    assert (row["critical"], row["high"], row["medium"], row["low"]) == (2, 1, 3, 1)
+    assert row["count"] == 7
+
+
 async def test_conclusion_text_and_counts(client: AsyncClient, auth: dict):
     """结论新文案与计数：部门名 / 共完成系统 / 初测 / 复测 / 已完成整改 / 未完成整改。"""
     dept = "结论文案专用部门"

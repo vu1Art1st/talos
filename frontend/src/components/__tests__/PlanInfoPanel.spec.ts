@@ -108,6 +108,38 @@ describe('PlanInfoPanel 工单信息面板', () => {
     wrapper.unmount()
   })
 
+  it('只读模式按基础信息 / 时间节点 / 资产目标 / 漏洞投入分区渲染', async () => {
+    const wrapper = mountPanel('view', planFixture({
+      stat_critical: 2, stat_high: 6, stat_medium: 8, stat_low: 2,
+      est_mandays: 6, actual_mandays: 5.5, retest_round_count: 3,
+      target_urls: ['https://sso.example.com'],
+      detail: '覆盖统一认证与单点登录',
+    }))
+    await flushPromises()
+
+    const text = wrapper.text()
+    for (const section of ['基础信息', '时间节点', '关联资产与目标', '漏洞与投入']) {
+      expect(text).toContain(section)
+    }
+    expect(text).toContain('复测轮数：3 轮')
+    expect(text).toContain('https://sso.example.com')
+    expect(text).toContain('覆盖统一认证与单点登录')
+    expect(wrapper.findAllComponents({ name: 'ElCard' }).length).toBe(4)
+    wrapper.unmount()
+  })
+
+  it('新增表单以轻分组单卡渲染基础归属、时间工作量、漏洞统计与目标说明分组', async () => {
+    const wrapper = mountPanel('create', null)
+    await flushPromises()
+
+    expect(wrapper.find('.form-single-card').exists()).toBe(true)
+    const text = wrapper.text()
+    for (const sec of ['基础与归属', '时间与工作量', '漏洞等级统计', '漏扫基线与目标说明']) {
+      expect(text).toContain(sec)
+    }
+    wrapper.unmount()
+  })
+
   // 只读渲染与编辑保存契约与漏扫信息面板逐字同构，集中到共享 helper
   describePlanPanelCommon({
     suite: 'PlanInfoPanel 工单信息面板',

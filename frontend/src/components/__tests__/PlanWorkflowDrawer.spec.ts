@@ -39,6 +39,7 @@ vi.mock('../../stores/auth', () => ({
 import PlanWorkflowDrawer from '../PlanWorkflowDrawer.vue'
 import PlanInfoPanel from '../PlanInfoPanel.vue'
 import VulnRetestPanel from '../VulnRetestPanel.vue'
+import StartRetestDialog from '../StartRetestDialog.vue'
 
 /** 工单详情最小夹具（未认领、初测中、无报告，便于验证「认领」入口） */
 function planFixture() {
@@ -167,6 +168,46 @@ describe('PlanWorkflowDrawer 工单流程抽屉', () => {
 
     expect(wrapper.text()).toContain('本轮复测未通过')
     expect(wrapper.text()).toContain('仍有复测未修复的漏洞')
+    wrapper.unmount()
+  })
+
+  it('已有复测历史时顶部下一步只引导到报告区，不直接以初测报告打开发起复测弹窗', async () => {
+    const scrollSpy = vi.fn()
+    Element.prototype.scrollIntoView = scrollSpy
+    getMock.mockImplementation(async (url: string) => {
+      if (url === '/testing-plans/1') {
+        return {
+          data: {
+            ...planFixture(),
+            status: 65,
+            testers: [{ id: 1, username: 'admin', realname: '管理员' }],
+            reports: [
+              { id: 100, title: '初测报告', is_retest: false, retest_state: 'done', all_closed: false },
+              { id: 101, title: '第1轮复测报告', is_retest: true, retest_state: 'done', all_closed: false, round_id: 1 },
+            ],
+            retest_rounds: [
+              { id: 1, round_no: 1, report_id: 101, src_report_id: 100, done_time: '2026-12-01', is_branch: false },
+            ],
+          },
+        }
+      }
+      if (url === '/testing-plans/1/vuln-order') return { data: {} }
+      if (url === '/vulns') {
+        return { data: { items: [{ id: 11, title: 'SQL注入', level: 20, status: 50 }], total: 1 } }
+      }
+      return { data: [] }
+    })
+    const wrapper = mountDrawer()
+    await flushPromises()
+
+    const nextBtn = wrapper.findAll('button').find((b) => b.text().includes('前往报告区发起复测'))
+    expect(nextBtn).toBeTruthy()
+    expect(wrapper.text()).not.toContain('下一步：发起复测')
+    await nextBtn!.trigger('click')
+    await flushPromises()
+
+    expect(scrollSpy).toHaveBeenCalled()
+    expect(wrapper.findComponent(StartRetestDialog).props('visible')).toBe(false)
     wrapper.unmount()
   })
 

@@ -155,6 +155,7 @@ Write-Host '[dev] 依赖服务就绪：PostgreSQL(5432) / Redis(16379) 均在监
 # ---------- 解析根 .env 的 PostgreSQL 凭据（与 docker-compose 共用一份） ----------
 $envFile = Join-Path $root '.env'
 $pgUser = $null; $pgPassword = $null; $pgDb = $null
+$secretKey = $env:VP_SECRET_KEY
 # 邮件相关配置需显式透传给后端：uvicorn 的 CWD 是 backend/，Pydantic 只读进程 CWD 下的 .env，
 # 不会自动读取仓库根 .env（本脚本此前只为 DB/Redis/队列显式设值）。
 $mailEnv = @{}
@@ -171,7 +172,23 @@ if (Test-Path $envFile) {
             $val = $Matches[2].Trim().Trim('"').Trim("'")
             if ($val) { $mailEnv[$Matches[1]] = $val }
         }
+        if (-not $secretKey -and $line -match '^\s*VP_SECRET_KEY\s*=\s*(.+?)\s*$') {
+            $secretKey = $Matches[1].Trim().Trim('"').Trim("'")
+        }
     }
+}
+if (-not $secretKey -or [System.Text.Encoding]::UTF8.GetByteCount($secretKey) -lt 32) {
+    $bytes = New-Object byte[] 32
+    [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+    $secretKey = -join ($bytes | ForEach-Object { $_.ToString('x2') })
+    $envLines = @(Get-Content -LiteralPath $envFile -ErrorAction SilentlyContinue)
+    if ($envLines -match '^\s*VP_SECRET_KEY\s*=') {
+        $envLines = $envLines -replace '^\s*VP_SECRET_KEY\s*=.*$', "VP_SECRET_KEY=$secretKey"
+    } else {
+        $envLines += "VP_SECRET_KEY=$secretKey"
+    }
+    Set-Content -LiteralPath $envFile -Value $envLines -Encoding utf8
+    Write-Host '[dev] 已生成 32 字节随机 VP_SECRET_KEY 并写入根目录 .env' -ForegroundColor Green
 }
 if (-not $pgUser -or -not $pgPassword) {
     Write-Host '[dev] ⚠ 无法从仓库根目录 .env 解析 POSTGRES_USER / POSTGRES_PASSWORD！' -ForegroundColor Yellow
@@ -214,6 +231,7 @@ try {
     $env:VP_DISABLE_REDIS = '0'
     $env:VP_DISABLE_QUEUE = '1'
     $env:VP_DEBUG = '1'
+    $env:VP_SECRET_KEY = $secretKey
     $env:VP_INITIAL_ADMIN_PASSWORD = 'admin123'
 
     # 邮件发送配置从仓库根 .env 透传；未配置 SMTP_HOST 时自助找回/邮箱改绑保持关闭。
