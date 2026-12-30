@@ -162,9 +162,11 @@
       <el-main ref="mainEl" class="tl-main overflow-auto">
         <!-- h-full：撑满 el-main，使声明了 h-full 的视图（报告编辑/漏洞编辑/详情）正文与侧栏可各自独立滚动 -->
         <div class="max-w-[1920px] mx-auto w-full h-full">
-          <!-- 视图多为多根节点（Fragment），transition 需单元素根，故用带 key 的 div 包裹 -->
+          <!-- 视图多为多根节点（Fragment），transition 需单元素根，故用带 key 的 div 包裹；
+               key 用 r.path 而非 r.fullPath：同页 query 变化（工单抽屉开关/切标签、筛选）只复用组件，
+               避免整页卸载重建重新拉取列表；跨路径/跨 ID 仍重挂载，详情页另有 route.params.id 监听。 -->
           <router-view v-slot="{ Component, route: r }">
-            <div :key="r.fullPath" class="h-full">
+            <div :key="r.path" class="h-full">
               <component :is="Component" />
             </div>
           </router-view>
