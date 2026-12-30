@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# Talos commit-msg 提交信息规范（与技能提示无关，所有本地 Git 提交入口都会经过）。
+#
+# 一次性启用：
+#     git config core.hooksPath .githooks
+# 临时跳过（确需时）：
+#     git commit --no-verify
+#
+# 规范：<emoji> <type>(scope)!: <个性化摘要>
+# - 缺少 emoji 时按 type/scope 自动补全，已有 emoji 时按本文件统一校正；
+# - scope 可省略；摘要必须说明具体改动对象或原因；
+# - Merge / Revert / fixup! / squash! / amend! 等自动生成标题保持原样。
+set -euo pipefail
+
+msg_file="${1:-}"
+if [ -z "$msg_file" ] || [ ! -f "$msg_file" ]; then
+  echo "[commit-msg] 内部错误：未收到提交信息文件" >&2
+  exit 1
+fi
+
+trim() {
+  local value=$1
+  value="${value#"${value%%[![:space:]]*}"}"
+  value="${value%"${value##*[![:space:]]}"}"
+  printf '%s' "$value"
+}
+
+raw_subject="$(sed -n '1p' "$msg_file" 2>/dev/null | tr -d '\r')"
+subject="$(trim "$raw_subject")"
+
+if [ -z "$subject" ]; then
+  echo "[commit-msg] 提交标题不能为空。" >&2
+  echo "[commit-msg] 示例：✨ feat(import): 新增报告导入查重预览" >&2
+  exit 1
+fi
+
+case "$subject" in
+  Merge\ *|Revert\ \"*|Reapply\ \"*|fixup!\ *|squash!\ *|amend!\ *)
+    exit 0
+    ;;
+esac
+
+header_re='^[^[:alnum:]]*[[:space:]]*([a-z]+)(\([^)]+\))?(!)?:[[:space:]]+(.+)$'
+if [[ ! "$subject" =~ $header_re ]]; then
+  cat >&2 <<'EOF'
+[commit-msg] 提交标题格式不符合 Talos 规范。
+  期望：<emoji> <type>(scope)!: <个性化摘要>
+  示例：✨ feat(import): 新增报告导入查重预览
+        🐛 fix(security): 修复附件路径越界读取
+        🔖 chore(release): 发布 v3.1.0
+  emoji 与 scope 可省略，钩子会自动补全 emoji；type 必须是规定值。
+EOF
+  exit 1
+fi
+
+commit_type="${BASH_REMATCH[1]}"
+scope_part="${BASH_REMATCH[2]:-}"
+breaking="${BASH_REMATCH[3]:-}"
+description="$(trim "${BASH_REMATCH[4]}")"
+
+scope=""
+if [ -n "$scope_part" ]; then
+  scope="${scope_part:1:${#scope_part}-2}"
+  if [[ ! "$scope" =~ ^[a-z0-9][a-z0-9._/-]*$ ]]; then
+    echo "[commit-msg] scope 仅允许小写字母、数字及 . _ / -：($scope)" >&2
+    exit 1
+  fi
+fi
+
+if [ -z "$description" ]; then
+  echo "[commit-msg] 提交摘要不能为空。" >&2
+  exit 1
+fi
+
+case "$commit_type" in
+  feat) emoji='✨' ;;
+  fix)
+    if [ "$scope" = 'security' ]; then
+      emoji='🔒️'
+    else
+      emoji='🐛'
+    fi
+    ;;
+  docs) emoji='📝' ;;
+  refactor) emoji='♻️' ;;
+  test) emoji='✅' ;;
+  perf) emoji='⚡️' ;;
+  style) emoji='🎨' ;;
+  chore)
+    case "$scope" in
+      release) emoji='🔖' ;;
+      deps|dependencies) emoji='⬆️' ;;
+      *) emoji='🔧' ;;
+    esac
+    ;;
+  release) emoji='🚀' ;;
+  revert) emoji='⏪' ;;
+  build) emoji='📦' ;;
+  ci) emoji='👷' ;;
+  *)
+    {
+      echo "[commit-msg] 未知提交类型 '$commit_type'。"
+      echo "[commit-msg] 支持：feat fix docs refactor test perf style chore release revert build ci"
+      echo "[commit-msg] 特殊 scope：fix(security)→🔒️、chore(release)→🔖、chore(deps)→⬆️"
+    } >&2
+    exit 1
+    ;;
+esac
+
+desc_lower="$(printf '%s' "$description" | tr '[:upper:]' '[:lower:]')"
+case "$desc_lower" in
+  update|update\ code|fix|fix\ bug|bugfix|change|changes|minor\ changes|wip|misc|commit|test|更新|修复|修改|提交|小改动|改动|优化)
+    echo "[commit-msg] 摘要过于空泛，请说明具体改动对象或原因：$description" >&2
+    exit 1
+    ;;
+esac
+
+normalized="$emoji $commit_type$scope_part$breaking: $description"
+if [ "$raw_subject" != "$normalized" ]; then
+  tmp_file="${msg_file}.talos.$$"
+  {
+    printf '%s\n' "$normalized"
+    sed -n '2,$p' "$msg_file"
+  } > "$tmp_file"
+  mv -f "$tmp_file" "$msg_file"
+  printf '[commit-msg] 已规范标题：%s\n' "$normalized"
+fi

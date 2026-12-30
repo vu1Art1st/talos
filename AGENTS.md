@@ -20,6 +20,10 @@ Talos 漏洞管理平台：漏洞全生命周期管理（前身洞察 2.0 / insi
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\dev.ps1
 bash dev.sh
 
+# 每个 clone 一次性启用仓库 Git 钩子（commit-msg 提交规范 + pre-push 门禁）
+# Linux/macOS 若钩子无可执行位，先执行：chmod +x .githooks/commit-msg .githooks/pre-push
+git config core.hooksPath .githooks
+
 # 后端（始终用 backend/.venv 解释器，禁止系统 python）
 cd backend
 uv venv .venv --python 3.14                 # 创建/重建本地 venv（容器仍为 python:3.12-slim）
@@ -51,9 +55,16 @@ pnpm test           # vitest 单测
 ```
 
 > 前端提交前门禁：`pnpm typecheck` + `pnpm test` + `pnpm run build` 三者全绿（与后端 `ruff` + `pytest` 对应）。
-> **本项目不采用 CI（2026-09-22 决策）**：上述门禁一律在**本机**执行（`scripts/test.ps1` + 前端三门禁），发布前按「验收口径」逐项走；不要在仓库内新增 `.github/workflows` 等流水线配置。替代「机器强制」的手段是 **pre-push 钩子**（`.githooks/pre-push`，需各人自行执行一次 `git config core.hooksPath .githooks` 启用；临时跳过 `git push --no-verify`）。**成立前提、代价对照与重估触发条件**见 `docs/LOCAL_DEV_SETUP.md` §五。
+> **本项目不采用 CI（2026-09-22 决策）**：上述门禁一律在**本机**执行（`scripts/test.ps1` + 前端三门禁），发布前按「验收口径」逐项走；不要在仓库内新增 `.github/workflows` 等流水线配置。替代「机器强制」的手段是**仓库钩子**（`.githooks/commit-msg` 规范提交信息；`.githooks/pre-push` 执行下列门禁；各人首次 clone 执行一次 `git config core.hooksPath .githooks` 启用；临时跳过分别用 `git commit --no-verify` / `git push --no-verify`）。**成立前提、代价对照与重估触发条件**见 `docs/LOCAL_DEV_SETUP.md` §五。
 
 开发态环境变量：`VP_DATABASE_URL=postgresql+asyncpg://<user>:<pass>@127.0.0.1:5432/vulnplatform`、`VP_REDIS_URL=redis://127.0.0.1:16379/0`、`VP_DISABLE_REDIS=0`、`VP_DISABLE_QUEUE=1`（后台任务进程内执行，免开 arq worker）、`VP_DEBUG=1`（dev 脚本已内置，凭据取自仓库根 `.env`）。
+
+## Git 提交规范
+
+- 提交标题统一为 `<emoji> <type>(scope)!: <个性化摘要>`；`scope` 可省略，摘要必须说明具体改动对象或原因，禁止 `update` / `fix bug` / `修改` 等空泛文案。
+- 类型与 emoji 的唯一映射由 `.githooks/commit-msg` 维护：`feat=✨`、`fix=🐛`、`fix(security)=🔒️`、`docs=📝`、`refactor=♻️`、`test=✅`、`perf=⚡️`、`style=🎨`、`chore=🔧`、`chore(release)=🔖`、`chore(deps|dependencies)=⬆️`、`release=🚀`、`revert=⏪`、`build=📦`、`ci=👷`。
+- `.githooks/commit-msg` 会自动补全或校正 emoji，并拒绝未知 type、非法 scope、空泛摘要和非规范标题；`Merge` / `Revert` / `fixup!` / `squash!` / `amend!` 等自动生成标题保持原样。
+- 每个 clone 必须执行一次 `git config core.hooksPath .githooks`（Linux/macOS 另需确认 `.githooks/commit-msg` 与 `.githooks/pre-push` 有可执行位）；Git 出于安全不会自动采用仓库内钩子。该配置对 `git commit` 以及任何调用本地 Git 的工具（`gh` 本地工作流、IDE、AI 编码工具）一致生效；GitHub 网页或 API 直接生成的远程提交不经过本地钩子。
 
 ## 目录结构
 
@@ -190,7 +201,7 @@ docs/              # DESIGN_SYSTEM / DEPLOY / RELEASE / ROADMAP
 
 **验收口径（改动涉及运行时必做）**：
 
-- **后端**：`ruff` + `vulture` 全绿 + **全量 pytest**（基线 **477 passed / 1 skipped**，测试库为 PostgreSQL；统一入口 `scripts/test.ps1` / `scripts/test.sh`，提速加 `-Workers 4` / `--workers 4`）+ **前后端契约检查**（`python -m scripts.check_api_contract`，不连库；「前端声明但 API 不返回」即失败）。
+- **后端**：`ruff` + `vulture` 全绿 + **全量 pytest**（基线 **486 passed / 1 skipped**，测试库为 PostgreSQL；统一入口 `scripts/test.ps1` / `scripts/test.sh`，提速加 `-Workers 4` / `--workers 4`）+ **前后端契约检查**（`python -m scripts.check_api_contract`，不连库；「前端声明但 API 不返回」即失败）。
 - **前端**：`pnpm typecheck`（**0 错误**）+ `pnpm test`（基线 **58 files / 329 passed**）+ `pnpm run build`。
 - **端到端（E2E）**（涉及前端交互或前后端联调时）：`pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\e2e.ps1`（Linux/macOS 下用 `bash scripts/e2e.sh`）—— 自动起**独立 E2E 栈**（`vulnplatform_e2e` 库 + api 27016 + 前端 27017 + 独立 storage），跑 3 条黄金链路（登录 / 新建漏洞含影响URL 批量粘贴 / 报告编辑器渲染），每条都断言**控制台 0 error**。只有 3 条是**刻意**的：广度仍由分级浏览器冒烟负责，E2E 的维护成本与抖动风险不允许铺页面（取舍见 `playwright.config.ts`）。
 - **容器部署验证（涉及部署到容器环境时）**：本地开发主环境为 Windows 原生 + DBngin（不使用 WSL-Kali），日常验证走本机 dev 栈与 E2E 独立栈；发布到 Docker 部署服务器（Linux）时必须重建镜像并重启：`docker compose build api worker frontend && docker compose up -d` —— 容器源码为**镜像内置**，不重建则改动不生效（导入解析与报告导出跑在 worker，务必与 api 一并重建）。

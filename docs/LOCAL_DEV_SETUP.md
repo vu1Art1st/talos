@@ -64,6 +64,7 @@ redis-cli -p 16379 ping   # 期望 PONG
 - Node.js **^22.22.2 或 >=24.15.0**：Vite 8 / Vitest 5 / jsdom 30 的下限，`frontend/package.json`
   的 `engines` 已声明；低于该版本时 `pnpm install` / 单测会给出不支持告警。
 - pnpm **11.6.0**：由 `frontend/package.json` 的 `packageManager` 固定，容器构建经 corepack 使用同一版本。
+- Git 提交钩子：每个 clone 执行一次 `git config core.hooksPath .githooks`（Linux/macOS 若钩子无可执行位，先 `chmod +x .githooks/commit-msg .githooks/pre-push`）。启用 `.githooks/commit-msg`（自动补全/校正 emoji，校验 Conventional Commits 类型与摘要）及 `.githooks/pre-push`；规则与类型映射见 `AGENTS.md`「Git 提交规范」，临时跳过单次 commit 用 `git commit --no-verify`。
 
 ## 二、日常使用
 
@@ -167,8 +168,8 @@ CODEBUDDY_SAFE_DELETE_ENABLED=0 .venv/Scripts/python.exe -m pytest \
 
 > **本项目不采用 CI**（2026-09-22 决策，`.github/workflows/ci.yml` 已删除）：门禁一律在**本机**执行 ——
 > 后端 `scripts/test.ps1` / `test.sh`（含 `-Workers 4` 并行）、前端三门禁、发布前 `scripts/probe_api.py` 探针。
-> 需要「推之前拦住」时启用 pre-push 钩子（`.githooks/pre-push`）：一次性 `git config core.hooksPath .githooks`
-> 启用；临时跳过用 `git push --no-verify` 或 `TALOS_SKIP_PREPUSH=1`；依赖服务（PG/Redis）未启动时该钩子
+> 首次 clone 执行一次 `git config core.hooksPath .githooks`，即同时启用 `.githooks/commit-msg` 与
+> pre-push 钩子（`.githooks/pre-push`）；临时跳过 push 门禁用 `git push --no-verify` 或 `TALOS_SKIP_PREPUSH=1`；依赖服务（PG/Redis）未启动时该钩子
 > **fail-open**（只告警不阻断），需要严格阻断时导出 `TALOS_PREPUSH_STRICT=1`。
 >
 > **成立前提**（任一不成立即应重估）：① 单人开发，门禁靠自觉执行；② 本机与生产同栈（PG 16 + Redis 7 单栈），
