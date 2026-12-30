@@ -75,3 +75,6 @@ design-demos/
 .zcode/
 .idea/
 .vscode/
+
+# ---------- 测试运行期遗留的权限测试目录（清理失败时勿入库、勿扫描） ----------
+backend/tests/tmp_snap*/
