@@ -370,9 +370,12 @@ async def test_report_import_full_rounds_flow(client: AsyncClient, auth: dict):
     assert len(reports) == 3, reports
     assert {r["testing_plan_id"] for r in reports} == {plan["id"]}
 
-    # 报告导入复测补写源报告：两轮都以导入的初测报告为源（否则报告维度三态恒为「未发起复测」）
+    # 报告导入复测血缘链：第 1 轮源报告为初测报告，第 2 轮源报告为第 1 轮复测报告（与主线发起复测一致）
     first_report = next(r for r in reports if "复测" not in r["title"])
-    assert {r["src_report_id"] for r in plan["retest_rounds"]} == {first_report["id"]}
+    first_round = next(r for r in plan["retest_rounds"] if r["round_no"] == 1)
+    second_round = next(r for r in plan["retest_rounds"] if r["round_no"] == 2)
+    assert first_round["src_report_id"] == first_report["id"]
+    assert second_round["src_report_id"] == first_round["report_id"]
     assert first_report["retest_state"] == "done"
 
 async def test_import_confirm_into_report(client: AsyncClient, auth: dict):

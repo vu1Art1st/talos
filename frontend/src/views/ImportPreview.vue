@@ -33,7 +33,7 @@
         </el-select>
         <el-select v-model="reportId" filterable clearable placeholder="关联到报告（可选）"
                    class="flex-1 min-w-40" size="small">
-          <el-option v-for="r in reports" :key="r.id" :label="r.title" :value="r.id" />
+          <el-option v-for="r in compatibleReports" :key="r.id" :label="r.title" :value="r.id" />
         </el-select>
       </div>
       <div v-if="batch?.doc_kind === 'report'" class="mt-2 text-xs text-gray-400">
@@ -192,7 +192,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import client from '../api/client'
@@ -233,6 +233,16 @@ const confirming = ref(false)
 const testerDialogVisible = ref(false)
 const testerGroups = ref<ImportTesterPreviewGroup[]>([])
 const testerPanelRef = ref<InstanceType<typeof ImportTesterConfirmPanel> | null>(null)
+
+const compatibleReports = computed(() => {
+  const isReportBatch = batch.value?.doc_kind === 'report'
+  const isRetest = Boolean(isReportBatch && batch.value?.meta_json?.is_retest)
+  return reports.value.filter((r) => {
+    const reportIsRetest = r.title.includes('复测')
+    if (planId.value && r.testing_plan_id && r.testing_plan_id !== planId.value) return false
+    return !isReportBatch || reportIsRetest === isRetest
+  })
+})
 
 const selected = computed(() =>
   records.value.filter((r) => r.status === 'parsed' && checked[r.id]).map((r) => r.id),
@@ -405,5 +415,11 @@ onMounted(async () => {
   reports.value = reportPage.items
   plans.value = planPage.items
   await load()
+})
+
+watch(planId, (nextId) => {
+  if (!nextId || reportId.value == null) return
+  const chosen = reports.value.find((r) => r.id === reportId.value)
+  if (chosen && chosen.testing_plan_id && chosen.testing_plan_id !== nextId) reportId.value = null
 })
 </script>

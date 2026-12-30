@@ -134,4 +134,49 @@ describe('ImportPreview 认领者确认', () => {
     })
     wrapper.unmount()
   })
+
+  it('关联报告下拉仅展示与当前批次工单及初测/复测类型匹配的报告', async () => {
+    getMock.mockImplementation(async (url: string) => {
+      if (url === '/meta') return { data: metaFixture() }
+      if (url === '/assets') return { data: { items: [], total: 0 } }
+      if (url === '/testing-plans') return { data: { items: [{ id: 5, system_name: '商城系统' }], total: 1 } }
+      if (url === '/reports') {
+        return {
+          data: {
+            items: [
+              { id: 21, title: '商城系统渗透测试报告', testing_plan_id: 5 },
+              { id: 22, title: '商城系统渗透测试复测报告', testing_plan_id: 5 },
+              { id: 23, title: '其他系统渗透测试报告', testing_plan_id: 9 },
+            ],
+            total: 3,
+          },
+        }
+      }
+      if (url === '/imports/1') {
+        return {
+          data: {
+            batch: {
+              id: 1, filename: '20261220商城系统渗透测试复测报告.docx', status: 'parsed',
+              doc_kind: 'report', meta_json: { system_name: '商城系统', is_retest: true },
+            },
+            records: [{ id: 10, status: 'parsed', title: '测试漏洞', level: 30, vul_type: 75, affected_url: '' }],
+          },
+        }
+      }
+      if (url === '/imports/level-mismatches') return { data: [] }
+      if (url === '/imports/1/duplicate-report') return { data: { duplicate: false } }
+      return { data: [] }
+    })
+    const wrapper = mount(ImportPreview, {
+      global: { plugins: [ElementPlus, createPinia()], stubs: { 'el-dialog': DialogStub, Back: true } },
+    })
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as { planId: number | null; compatibleReports: Array<{ id: number }> }
+    expect(vm.compatibleReports.map((r) => r.id)).toEqual([22])
+    vm.planId = 5
+    await flushPromises()
+    expect(vm.compatibleReports.map((r) => r.id)).toEqual([22])
+    wrapper.unmount()
+  })
 })

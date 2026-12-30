@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.timeutil import mandays_between, now
+from app.constants import PlanStatus, VulStatus
 from app.models import (
     Asset,
     ExportJob,
@@ -26,14 +27,18 @@ from app.models import (
     Report,
     ReportSection,
     TestingPlan,
+    TestingPlanRetestRound,
     User,
     Vul,
     VulLog,
+    VulRetestRecord,
 )
 from app.services import (
     import_identity,
     plan_service,
+    report_snapshot,
     report_meta,
+    retest_batch_service,
     sla_service,
     stats_cache,
     template_service,
@@ -243,54 +248,56 @@ async def apply_selected_plan_testers(
     )
 
 
+async def _batch_generated_report(
+    session: AsyncSession, batch_id: int, plan_id: int | None,
+) -> Report | None:
+    """同一批次此前部分确认已自动创建的报告（复用，避免重复生成同名报告）。"""
+    if plan_id is None:
+        return None
+    return (
+        await session.execute(
+            select(Report)
+            .where(Report.source_import_batch_id == batch_id, Report.testing_plan_id == plan_id)
+            .order_by(Report.id)
+            .limit(1)
+        )
+    ).scalars().first()
+
+
 async def resolve_report_plan(
     session: AsyncSession, batch: ImportBatch, user: User,
     plan: TestingPlan | None, is_retest: bool,
-) -> tuple[TestingPlan | None, object | None]:
-    """报告格式批次的计划编排：未显式指定计划时按系统名自动匹配/创建，
-    再按「初测 / 复测」置计划状态并维护复测轮次。
+) -> tuple[TestingPlan | None, TestingPlanRetestRound | None]:
+    """报告格式批次的计划编排：未显式指定计划时按系统名自动匹配/创建。
 
-    复测批次统一先进入「复测中」并开启新一轮；本批漏洞入库后再由
-    `vul_service.sync_plan_retest_state` 按**工单全部关联漏洞**是否闭环决定是否进入
-    「复测完成」——单份报告全部修复不再直接判定整单完成（工单含其他未闭环漏洞时保持复测中）。
-
-    返回 (计划, 本轮复测轮次)；无系统名且未指定计划时返回 (None, None)，
-    此时后续的资产补建与自动报告均不执行（与既有行为一致）。
+    初测报告只推进计划到「初测完成(30)」（已被复测推进过的计划不回退状态）；
+    复测轮次延后到本轮记录与目标漏洞确定后由 `ensure_import_retest_round` 统一建立。
     """
     batch_meta = batch.meta_json or {}
     system_name = (batch_meta.get("system_name") or "").strip()
-    if plan is None:
-        # 未显式指定计划：按系统名自动匹配，不存在则创建
-        if system_name:
-            plan = await _find_plan_by_system_name(session, system_name)
-            if plan is None:
-                plan = TestingPlan(
-                    system_name=system_name,
-                    test_type="渗透测试",
-                    origin="import_auto",
-                    source_import_batch_id=batch.id,
-                    creator_id=user.id,
-                )
-                session.add(plan)
+    if plan is None and system_name:
+        plan = await _find_plan_by_system_name(session, system_name)
+        if plan is None:
+            plan = TestingPlan(
+                system_name=system_name,
+                test_type="渗透测试",
+                origin="import_auto",
+                source_import_batch_id=batch.id,
+                creator_id=user.id,
+            )
+            session.add(plan)
     if plan is None:
         return None, None
 
-    await session.flush()  # 确保 plan.id 可用于复测轮次与报告关联
-    # 新建计划需显式加载关系，供后续复测编排与用户确认后的认领者追加读取
+    await session.flush()
     await session.refresh(plan, attribute_names=["retest_rounds", "testers"])
-    report_date = batch_meta.get("report_date") or ""
-    round_row = None
-    if is_retest:
-        # 每份复测报告代表一轮复测：导入代表线下批次交付，先收口旧未闭环轮再开启新批次。
-        existing_open = [r for r in plan.retest_rounds if r.done_time is None]
-        for r in existing_open:
-            r.done_time = now()
-        round_row = plan_service.start_retest_round(session, plan, "报告导入复测", user.id, force=True)
-        plan.status = 50  # 复测中：入库后按本批目标集合判定闭环
-    else:
-        plan.status = 30  # 初测完成（等待业务系统提交复测）
-        plan.first_test_done_time = report_date or plan.first_test_done_time
-    return plan, round_row
+    report_date = (batch_meta.get("report_date") or "").strip()
+    if not is_retest:
+        if plan.status in (PlanStatus.UNTESTED, PlanStatus.TESTING):
+            plan.status = PlanStatus.WAIT_RETEST
+        if report_date and (not plan.first_test_done_time or report_date < plan.first_test_done_time):
+            plan.first_test_done_time = report_date
+    return plan, None
 
 
 def _split_urls(raw: str) -> list[str]:
@@ -358,15 +365,44 @@ async def resolve_report_asset(
     return asset
 
 
+def _import_report_title(batch: ImportBatch, is_retest: bool) -> str:
+    """自动报告标题与解析出的初测/复测类型保持一致（快照判定依赖标题含「复测」）。"""
+    title = (batch.filename or "").rsplit(".", 1)[0].strip() or "导入报告"
+    has_mark = plan_service.is_retest_report_title(title)
+    if is_retest and not has_mark:
+        if "报告" in title:
+            title = title.replace("报告", "复测报告", 1)
+        else:
+            title = f"{title}-复测"
+    elif not is_retest and has_mark:
+        # 封面明确初测但文件名误带「复测」时，去掉标题中的复测字样，保证初测快照口径
+        title = title.replace("复测报告", "报告").replace("复测", "")
+    return title
+
+
+def _validate_target_report(report: Report, plan: TestingPlan, is_retest: bool) -> None:
+    """显式指定报告时校验归属工单与初测/复测类型一致，防止跨工单追加或复测写进初测报告。"""
+    if report.testing_plan_id not in (None, plan.id):
+        raise HTTPException(400, "指定的报告属于其他工单，不能追加到当前工单")
+    if is_retest != plan_service.is_retest_report_title(report.title):
+        kind = "复测报告" if is_retest else "初测报告"
+        raise HTTPException(400, f"当前批次为{kind}，不能导入到类型不一致的「{report.title}」")
+    report.testing_plan_id = plan.id
+
+
 async def ensure_report_and_bind_round(
     session: AsyncSession, batch: ImportBatch, plan: TestingPlan, user: User,
-    report: Report | None, round_row,
-) -> tuple[Report | None, bool]:
-    """报告格式批次的报告编排：未显式指定报告时自动创建报告（使导入报告显示在
-    报告中心并支持复测信息编辑），并把本轮复测轮次关联到报告——删除报告时据此回退轮次，
-    保持复测轮数与报告一致。返回 (报告, 是否自动创建)。"""
+    report: Report | None, is_retest: bool,
+) -> tuple[Report, bool]:
+    """报告格式批次的报告编排：优先复用显式指定报告或本批次此前部分确认生成的报告，
+    否则自动创建报告并标记来源批次。复测轮次关联在轮次建立后统一绑定。"""
     batch_meta = batch.meta_json or {}
     auto_created = False
+    if report is not None:
+        _validate_target_report(report, plan, is_retest)
+        await session.refresh(report, attribute_names=["sections"])
+    else:
+        report = await _batch_generated_report(session, batch.id, plan.id)
     if report is None:
         # 参测人员优先取 docx「时间与人员」表（meta.testers），无则回退工单测试人员姓名；
         # 与前端报告编辑多选逻辑「、」拼接一致
@@ -386,7 +422,7 @@ async def ensure_report_and_bind_round(
         test_end = (batch_meta.get("test_end") or "").strip()
         report_kwargs = {"create_time": create_time} if create_time is not None else {}
         report = Report(
-            title=batch.filename.rsplit(".", 1)[0],
+            title=_import_report_title(batch, is_retest),
             project_name=(batch_meta.get("system_name") or "").strip() or plan.system_name,
             target_ip=(batch_meta.get("target_ip") or ""),
             test_account=(batch_meta.get("test_account") or "").strip(),
@@ -404,8 +440,6 @@ async def ensure_report_and_bind_round(
         await session.flush()
         await session.refresh(report, attribute_names=["sections"])
         auto_created = True
-    if round_row is not None:
-        round_row.report_id = report.id
     return report, auto_created
 
 
@@ -457,7 +491,7 @@ def update_vul_from_retest(
     vul: Vul, rec: ImportRecord,
     description_html: str, solution_html: str, is_retest: bool,
 ) -> Vul:
-    """复测报告更新既有漏洞：仅覆盖本轮报告携带的信息，保留初测提交时间等不变。"""
+    """更新既有漏洞的报告携带字段（描述/等级/链接等）；状态与复测标记由后续流程统一处理。"""
     vul.level = rec.level
     vul.vul_type = rec.vul_type
     if rec.affected_url:
@@ -468,13 +502,6 @@ def update_vul_from_retest(
         vul.reproduce_html = rec.reproduce_html
     if solution_html:
         vul.solution_html = solution_html
-    if is_retest:
-        vul.is_retest = True
-        if rec.fixed:
-            vul.status = 60
-            vul.fix_time = now()
-        else:
-            vul.status = 50
     return vul
 
 
@@ -487,7 +514,6 @@ def create_vul_from_record(
     关联计划/资产并按报告口径设置复测标记与状态。
     submit_time：报告格式导入时传报告时间（标题日期 14:00），
     使渗透工单按月漏洞统计与安全态势按报告月份归口，而非导入当天。"""
-    batch_meta = batch.meta_json or {}
     vul = Vul(
         title=rec.title,
         vul_type=rec.vul_type,
@@ -505,13 +531,9 @@ def create_vul_from_record(
     if plan is not None:
         vul.testing_plan_id = plan.id
     if batch.doc_kind == "report":
-        vul.is_retest = bool(batch_meta.get("is_retest"))
-        vul.retest_html = rec.retest_html
-        if rec.fixed:
-            vul.status = 60  # 报告中标记已修复
-            vul.fix_time = now()
-        elif is_retest:
-            vul.status = 50  # 复测未修复：修复中 + is_retest，展示层为「复测未修复/复测未通过」
+        # 初测报告入库：未修复初始态（is_retest=False），修复标记仅在复测批次生效
+        vul.is_retest = False
+        vul.status = int(VulStatus.UNFIXED)
     if asset is not None:
         vul.assets = [asset]
     return vul
@@ -521,6 +543,7 @@ async def confirm_one_record(
     session: AsyncSession, batch: ImportBatch, rec: ImportRecord,
     plan: TestingPlan | None, asset: Asset | None, report: Report | None,
     user: User, kb_map: dict[int, KnowledgeEntry], is_retest: bool, created: int,
+    section_state: dict | None = None,
 ) -> tuple[Vul, bool, str]:
     """确认单条解析记录：知识库回填 → 去重合并 / 合并到指定漏洞 / 新建 → 写日志 → 关联章节。
 
@@ -536,6 +559,13 @@ async def confirm_one_record(
         merged_target = await session.get(Vul, rec.merge_vul_id)
         if merged_target is None:
             rec.outcome_reason = "原合并目标漏洞已删除，已按常规去重规则处理"
+        elif plan is not None and merged_target.testing_plan_id not in (None, plan.id):
+            raise HTTPException(
+                400,
+                f"记录「{rec.title}」选择的合并目标漏洞 #{merged_target.id} 属于其他工单，不能跨工单合并",
+            )
+        elif merged_target.testing_plan_id is None and plan is not None:
+            merged_target.testing_plan_id = plan.id
     existing = merged_target or (
         await find_existing_report_vul(session, plan, batch.doc_kind, rec.title)
         if plan is not None else None
@@ -576,31 +606,43 @@ async def confirm_one_record(
     rec.status = "confirmed"
     rec.vul_id = vul.id
     rec.outcome = outcome
-    # 关联到指定报告：自动追加为漏洞章节
+    # 关联到指定报告：自动追加为漏洞章节（同一漏洞在报告内只保留一个章节）
     if report is not None:
-        session.add(ReportSection(
-            report_id=report.id,
-            order=len(report.sections) + created,
-            title=vul.title,
-            content_html=vuln_section_html(vul),
-            vul_id=vul.id,
-        ))
+        state = section_state if section_state is not None else {
+            "existing_ids": {s.vul_id for s in report.sections if s.vul_id is not None},
+            "next_order": max((s.order or 0 for s in report.sections), default=-1) + 1,
+            "started_empty": not report.sections,
+        }
+        if vul.id not in state["existing_ids"]:
+            order = int(rec.seq or created + 1) - 1 if state["started_empty"] else state["next_order"]
+            state["next_order"] = max(state["next_order"], order + 1)
+            state["existing_ids"].add(vul.id)
+            section = ReportSection(
+                report_id=report.id,
+                order=order,
+                title=vul.title,
+                content_html=vuln_section_html(vul),
+                vul_id=vul.id,
+            )
+            session.add(section)
+            report.sections.append(section)
     return vul, is_new, outcome
 
 
 async def finalize_confirm(
     session: AsyncSession, batch: ImportBatch, plan: TestingPlan | None,
     report: Report | None, report_auto_created: bool,
-    new_vul_ids: list[int], user: User,
+    new_vul_ids: list[int], user: User, *, is_retest: bool = False,
 ) -> None:
-    """入库收尾：既有报告追加章节后自增编辑锁并把新漏洞推入修复中，
+    """入库收尾：既有报告追加章节后自增编辑锁（初测追加时把新漏洞推入修复中），
     重算计划统计，全部记录处理完则批次置为已确认。"""
     if report is not None and not report_auto_created:
         report.revision += 1  # 追加章节属编辑操作，仅自增编辑锁；导出版本号只在导出成功时 +1
-        # 与报告编辑关联漏洞的行为一致：自动进入修复中
-        await vul_service.auto_transition(
-            session, new_vul_ids, 50, user, f"关联报告《{report.title}》，自动进入修复中",
-        )
+        if not is_retest and new_vul_ids:
+            await vul_service.auto_transition(
+                session, new_vul_ids, int(VulStatus.FIXING), user,
+                f"关联报告《{report.title}》，自动进入修复中",
+            )
     if plan is not None:
         await plan_service.refresh_stats(session, plan.id)
     remaining = (
@@ -613,6 +655,165 @@ async def finalize_confirm(
     ).scalar_one()
     if remaining == 0:
         batch.status = "confirmed"
+
+
+async def _infer_import_src_report_id(
+    session: AsyncSession, plan: TestingPlan, report: Report,
+) -> int | None:
+    """推断本轮导入复测的源报告：优先同工单最近的主线复测报告（第 N 轮承接第 N-1 轮），
+    其次交集最大的初测报告。保持 `src_report_id` 血缘链连续，快照详情才能按链聚合。"""
+    prior_round_reports = list((
+        await session.execute(
+            select(Report)
+            .where(
+                Report.testing_plan_id == plan.id,
+                Report.id != report.id,
+                Report.round_id.is_not(None),
+            )
+            .order_by(Report.id.desc())
+        )
+    ).scalars().all())
+    for r in prior_round_reports:
+        if plan_service.is_retest_report_title(r.title):
+            return r.id
+    inferred = await plan_service.infer_src_report_id(session, plan.id, report.id)
+    if inferred is not None:
+        return inferred
+    init_reports = list((
+        await session.execute(
+            select(Report)
+            .where(Report.testing_plan_id == plan.id, Report.id != report.id)
+            .order_by(Report.create_time.desc(), Report.id.desc())
+        )
+    ).scalars().all())
+    for r in init_reports:
+        if not plan_service.is_retest_report_title(r.title):
+            return r.id
+    return None
+
+
+def _conclusion_record_title(batch_meta: dict, round_no: int) -> str:
+    report_date = (batch_meta.get("report_date") or "").strip()
+    return f"第{round_no}轮复测（{report_date}）" if report_date else f"第{round_no}轮复测导入"
+
+
+def _extend_round_targets(round_row: TestingPlanRetestRound, processed_vuls: list[Vul]) -> None:
+    """把本轮进入复测的未闭环漏洞加入 target_vul_ids，并在首次见到时记录原始状态。"""
+    targets = list(round_row.target_vul_ids or [])
+    prev_map = dict(round_row.prev_status_map or {})
+    closed = {int(s) for s in (VulStatus.FIXED, VulStatus.IGNORED, VulStatus.DEFERRED)}
+    for vul in processed_vuls:
+        vid = int(vul.id)
+        if int(vul.status) in closed:
+            continue
+        if vid not in targets:
+            targets.append(vid)
+        if str(vid) not in prev_map:
+            prev_map[str(vid)] = int(vul.status)
+    round_row.target_vul_ids = targets
+    round_row.prev_status_map = prev_map
+
+
+async def ensure_import_retest_round(
+    session: AsyncSession, plan: TestingPlan, batch: ImportBatch, user: User,
+    report: Report, processed_vuls: list[Vul],
+) -> TestingPlanRetestRound:
+    """为本批复测导入建立或复用本轮轮次，按严格批次契约写全字段。
+
+    - 若本批次此前部分确认已创建轮次且绑定本报告，直接复用该轮次并追加目标；
+    - 否则收口旧未结束轮次并开启新轮，`target_vul_ids` 只含未闭环漏洞，`prev_status_map` 记原状态。
+    """
+    await session.refresh(plan, attribute_names=["retest_rounds"])
+    bound_round_id = report.round_id
+    if bound_round_id is not None:
+        existing = await session.get(TestingPlanRetestRound, bound_round_id)
+        if existing is not None and existing.plan_id == plan.id:
+            _extend_round_targets(existing, processed_vuls)
+            await session.flush()
+            return existing
+
+    existing_open = [r for r in plan.retest_rounds if r.done_time is None]
+    for r in existing_open:
+        r.done_time = now()
+    src_report_id = await _infer_import_src_report_id(session, plan, report)
+    round_row = plan_service.start_retest_round(
+        session, plan, "报告导入复测", user.id, force=False, report_id=report.id,
+        src_report_id=src_report_id,
+    )
+    assert round_row is not None
+    round_row.prev_status_map = {}
+    round_row.target_vul_ids = []
+    _extend_round_targets(round_row, processed_vuls)
+    report.round_id = round_row.id
+    report.snapshot_frozen = False
+    plan.status = PlanStatus.RETESTING
+    plan.retest_done_time = ""
+    plan.retest_notice_time = (batch.meta_json.get("report_date") or "") or plan.retest_notice_time
+    await session.flush()
+    return round_row
+
+
+async def apply_import_retest_conclusions(
+    session: AsyncSession, plan: TestingPlan, report: Report, round_row: TestingPlanRetestRound,
+    batch: ImportBatch, user: User, processed: list[tuple[Vul, ImportRecord]],
+) -> None:
+    """为导入报告中的漏洞写入结构化复测结论并走批次统一收口（快照冻结、工单状态联动）。"""
+    batch_meta = batch.meta_json or {}
+    ts = _report_timestamp(batch_meta)
+    round_row.done_time = None
+    report.snapshot_frozen = False
+    plan.status = PlanStatus.RETESTING
+    plan.retest_done_time = ""
+    title = _conclusion_record_title(batch_meta, round_row.round_no)
+    for vul, rec in processed:
+        content = rec.retest_html or (
+            "<p>复测报告确认已修复</p>" if rec.fixed else "<p>复测报告确认未修复</p>"
+        )
+        conclusion = "fixed" if rec.fixed else "unfixed"
+        # 同一轮次同一漏洞已有未撤销结论时不重复写（部分确认/重试幂等）
+        already = await session.scalar(
+            select(VulRetestRecord.id).where(
+                VulRetestRecord.round_id == round_row.id,
+                VulRetestRecord.vul_id == vul.id,
+                VulRetestRecord.conclusion.is_not(None),
+                VulRetestRecord.revoked_at.is_(None),
+            ).limit(1)
+        )
+        if already is None:
+            session.add(VulRetestRecord(
+                vul_id=vul.id, round_id=round_row.id, conclusion=conclusion,
+                title=title, content_html=content,
+                creator_id=user.id, username=user.username,
+                **({"create_time": ts} if ts is not None else {}),
+            ))
+        if rec.fixed:
+            vul.status = int(VulStatus.FIXED)
+            vul.fix_time = ts or vul.fix_time or now()
+            vul.is_retest = True
+        else:
+            vul.status = int(VulStatus.FIXING)
+            vul.fix_time = None
+            vul.is_retest = True
+        await retest_batch_service._sync_vul_retest_html(session, vul)
+    await session.flush()
+    await retest_batch_service._sync_round_completion(session, plan, round_row)
+    await session.refresh(plan, attribute_names=["retest_rounds"])
+    report.retest_vul_snapshot = dict(report.retest_vul_snapshot or {})
+    await report_snapshot.sync_report_snapshot_for_round(session, round_row)
+    plan.retest_done_time = (
+        ((batch_meta.get("report_date") or "").strip() or plan.retest_done_time)
+        if plan.status == PlanStatus.RETEST_DONE else plan.retest_done_time
+    )
+
+
+def _report_timestamp(batch_meta: dict) -> _dt | None:
+    report_date = (batch_meta.get("report_date") or "").strip()
+    if report_date:
+        try:
+            return _dt.combine(_dt.strptime(report_date, "%Y-%m-%d").date(), _dt_time(14, 0))
+        except ValueError:
+            return None
+    return None
 
 
 async def auto_export_report(
@@ -765,6 +966,34 @@ async def confirm_batch_internal(
         # 指定记录已全部入库（部分确认后的重复提交）：释放抢占并幂等返回
         await session.rollback()
         if record_ids:
+            already = await session.scalar(
+                select(func.count(ImportRecord.id)).where(
+                    ImportRecord.batch_id == batch.id,
+                    ImportRecord.id.in_(record_ids),
+                    ImportRecord.status == "confirmed",
+                )
+            )
+            if already == len(set(record_ids)):
+                return ConfirmResult(
+                    batch_id=batch.id, created=0, report_id=None, replayed=True,
+                    msg="所选记录均已入库（重复提交已忽略，未产生重复数据）",
+                )
+        raise
+    # 若调用方传入的 ID 中既有已入库也有未入库记录，只处理未入库部分（部分确认续跑）
+    if record_ids and len(records) < len(set(record_ids)):
+        total_matching = await session.scalar(
+            select(func.count(ImportRecord.id)).where(
+                ImportRecord.batch_id == batch.id,
+                ImportRecord.id.in_(record_ids),
+            )
+        )
+        if total_matching != len(set(record_ids)):
+            await session.rollback()
+            raise HTTPException(400, "部分所选记录不属于当前批次")
+
+    if not records:
+        await session.rollback()
+        if record_ids:
             return ConfirmResult(
                 batch_id=batch.id, created=0, report_id=None, replayed=True,
                 msg="所选记录均已入库（重复提交已忽略，未产生重复数据）",
@@ -795,7 +1024,8 @@ async def confirm_batch_internal(
 
     # 报告格式批次：确认入库时自动创建/关联测试计划、资产与报告
     report_auto_created = False
-    round_row = None  # 本轮复测轮次（仅复测批次产生），入库收尾时补写源报告
+    round_row = None
+    batch_report = report
     if batch.doc_kind == "report":
         plan, round_row = await resolve_report_plan(
             session, batch, user, plan, is_retest,
@@ -809,25 +1039,35 @@ async def confirm_batch_internal(
         if plan is not None:
             asset = await resolve_report_asset(session, batch, plan, asset)
             report, report_auto_created = await ensure_report_and_bind_round(
-                session, batch, plan, user, report, round_row,
+                session, batch, plan, user, report, is_retest,
             )
+        elif batch_report is not None:
+            raise HTTPException(400, "指定的报告关联的工单无法与当前导入匹配")
     elif tester_user_ids:
         raise HTTPException(400, "仅报告格式批次支持追加工单认领者")
 
     kb_map = await load_knowledge_map(session, records)
-    rec_ret_html_map: dict[int, str] = {}
     created = 0
     new_vul_ids: list[int] = []
     new_vuln_objs: list[Vul] = []
+    processed_pairs: list[tuple[Vul, ImportRecord]] = []
+    # 同批次部分确认续跑时沿用既有章节顺序状态
+    section_state = None
+    if report is not None and report.sections:
+        section_state = {
+            "existing_ids": {s.vul_id for s in report.sections if s.vul_id is not None},
+            "next_order": max((s.order or 0) for s in report.sections) + 1,
+            "started_empty": False,
+        }
     for rec in records:
         vul, is_new, _outcome = await confirm_one_record(
             session, batch, rec, plan, asset, report, user, kb_map, is_retest, created,
+            section_state=section_state,
         )
         if is_new:
             new_vul_ids.append(vul.id)
             new_vuln_objs.append(vul)
-        if rec.retest_html:
-            rec_ret_html_map[vul.id] = rec.retest_html
+        processed_pairs.append((vul, rec))
         created += 1
     # P1-1 SLA：新入库漏洞按当前策略计算修复截止时间（与站内录入同一实现）
     if new_vuln_objs:
@@ -836,59 +1076,44 @@ async def confirm_batch_internal(
         for vul in new_vuln_objs:
             sla_service.apply_to_vul(vul, sla_config, policies)
 
-    # 报告导入复测没有「发起复测」入口可携带源报告，本批章节已入库后按同一规则推断并补写
-    # （轮次 src_report_id 是报告维度复测三态的唯一权威判据；推断不出时留空，读取侧另有覆盖代偿）
-    imported_vul_ids = list(dict.fromkeys([r.vul_id for r in records if r.vul_id]))
-    if is_retest and round_row is not None and report is not None:
-        from app.models import VulRetestRecord
-        from app.services import retest_batch_service
-
+    # 复测批次：通过统一轮次编排建立/复用轮次，写结构化结论并冻结本轮快照
+    if is_retest and plan is not None and report is not None:
         await session.flush()
-        round_row.src_report_id = await plan_service.infer_src_report_id(
-            session, plan.id, report.id,
+        # 若新建了漏洞（报告里有此前未入库的新漏洞），它们本轮处于未修复，也纳入本轮复测目标
+        round_row = await ensure_import_retest_round(
+            session, plan, batch, user, report, [v for v, _ in processed_pairs],
         )
-        round_row.target_vul_ids = imported_vul_ids
-        imported_vuls = list((
-            await session.execute(select(Vul).where(Vul.id.in_(imported_vul_ids)))
-        ).scalars().all()) if imported_vul_ids else []
-        for iv in imported_vuls:
-            conclusion = "fixed" if iv.status == 60 else "unfixed"
-            content = rec_ret_html_map.get(iv.id) or (
-                "<p>复测报告确认" + ("已修复" if conclusion == "fixed" else "未修复") + "</p>"
-            )
-            session.add(VulRetestRecord(
-                vul_id=iv.id, round_id=round_row.id, conclusion=conclusion,
-                title="复测报告导入", content_html=content,
-                creator_id=user.id, username=user.username,
-            ))
-        await session.flush()
-        for iv in imported_vuls:
-            await retest_batch_service._sync_vul_retest_html(session, iv)
-        await retest_batch_service.reconcile_active_round(session, plan.id)
+        await apply_import_retest_conclusions(
+            session, plan, report, round_row, batch, user, processed_pairs,
+        )
 
     await finalize_confirm(
         session, batch, plan, report, report_auto_created, new_vul_ids, user,
+        is_retest=is_retest,
     )
     # 部分确认（仍有 parsed/error 记录）时释放抢占：批次回到 parsed，可继续确认剩余记录
     if batch.status == "confirming":
         batch.status = "parsed"
-    # 工单级复测状态重算：本批漏洞已入库，按工单**全部关联漏洞**是否闭环判定
-    # 「复测完成 / 复测中」（复测批次沿用报告日期写复测完成时间）
-    if plan is not None:
+    # 非复测导入（初测/模板）沿用计划级状态同步；复测导入已由批次收口与统一重算处理，不再二次覆盖
+    if plan is not None and not is_retest:
         await vul_service.sync_plan_retest_state(
             session, plan_ids=[plan.id],
             done_date=(batch_meta.get("report_date") or "").strip() or None,
         )
-    # 导入自动生成的报告：同步生成 docx 文件并记录导出任务（可下载），
-    # 时间取报告标题日期固定 14:00（无 report_date 则留 DB default 当前时间）。
-    if report_auto_created and report is not None:
-        auto_time = None
-        report_date = (batch_meta.get("report_date") or "").strip()
-        if report_date:
-            try:
-                auto_time = _dt.combine(_dt.strptime(report_date, "%Y-%m-%d").date(), _dt_time(14, 0))
-            except ValueError:
-                auto_time = None
+    # 导入自动创建的报告（含部分确认复用的报告）：在整批确认完成时生成/刷新完整自动导出，
+    # 避免首次部分确认写入 dedup_key 后剩余章节永远无法出现在导出文件中。
+    has_unconfirmed = await session.scalar(
+        select(func.count(ImportRecord.id)).where(
+            ImportRecord.batch_id == batch.id,
+            ImportRecord.status.in_(["parsed", "error"]),
+        )
+    )
+    is_batch_report = (
+        report is not None
+        and (report_auto_created or report.source_import_batch_id == batch.id)
+    )
+    if is_batch_report and not has_unconfirmed and report is not None:
+        auto_time = _report_timestamp(batch_meta)
         await auto_export_report(session, report, plan, user, auto_time, dedup_key=f"auto:{batch.id}")
     # 报告实际人天已按测试周期计算，同步刷新关联工单的实际人天（仅纳入初测报告）
     if plan is not None and not is_retest:

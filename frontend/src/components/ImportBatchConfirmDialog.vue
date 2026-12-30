@@ -57,6 +57,7 @@ export interface BatchConfirmResult {
 
 <script setup lang="ts">
 import { ref, watch } from 'vue'
+import { ElMessageBox } from 'element-plus'
 import client from '../api/client'
 import ImportLevelMismatchDialog from './ImportLevelMismatchDialog.vue'
 import ImportTesterConfirmPanel from './ImportTesterConfirmPanel.vue'
@@ -157,14 +158,33 @@ async function confirmTesters() {
   }
 }
 
-async function doSubmit(selections: ImportTesterSelection[]) {
+async function doSubmit(selections: ImportTesterSelection[], allowDuplicate = false) {
   const { data } = await client.post('/imports/batch-confirm', {
     batch_ids: props.batchIds,
     testing_plan_id: planId.value,
     asset_id: assetId.value,
     tester_selections: selections,
+    allow_duplicate: allowDuplicate,
   })
-  emit('success', data as BatchConfirmResult)
+  const result = data as BatchConfirmResult
+  // 若失败原因包含「相同报告 / 重复报告」查重拦截，允许用户一次性确认后继续导入
+  if (!allowDuplicate && result.failed > 0) {
+    const dupItems = result.details.filter(
+      (d) => d.status === 'failed' && /相同报告|重复报告/.test(d.detail || ''),
+    )
+    if (dupItems.length) {
+      const retry = await ElMessageBox.confirm(
+        `有 ${dupItems.length} 个批次与历史上传过的报告内容重复（相同系统、日期、轮次与漏洞集合）。是否忽略重复提示并继续确认入库？`,
+        '重复报告确认',
+        { confirmButtonText: '继续导入', cancelButtonText: '取消', type: 'warning' },
+      ).then(() => true).catch(() => false)
+      if (retry) {
+        await doSubmit(selections, true)
+        return
+      }
+    }
+  }
+  emit('success', result)
 }
 
 function handleCancel() {

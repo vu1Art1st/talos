@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.constants import IMPORT_OUTCOME_NAME, VUL_LEVEL
 from app.core.config import settings
 from app.models import ImportBatch, ImportRecord, ImportRecordChange, TestingPlan, User, Vul
+from app.services import import_identity
 from app.services.docx_parser import parse_any_docx
 
 logger = logging.getLogger(__name__)
@@ -113,6 +114,8 @@ async def find_duplicate_candidates(session: AsyncSession, batch: ImportBatch) -
             sim = max(_similarity(title, vul.title), 1.0 if url and url in (vul.affected_url or "") else 0.0)
             if sim < _SIMILARITY_THRESHOLD:
                 continue
+            # 跨工单合并可能改写不属于本批目标工单的漏洞，重复候选仅作为参考；
+            # 真正跨工单合并在 confirm_one_record 中强制拦截。
             plan = await session.get(TestingPlan, vul.testing_plan_id) if vul.testing_plan_id else None
             candidates.append({
                 "vul_id": vul.id, "title": vul.title, "level": vul.level, "status": vul.status,
@@ -137,19 +140,85 @@ def _record_payload(raw: dict) -> dict:
     return payload
 
 
+def resolve_import_source_file(stored_path: str) -> Path | None:
+    """安全解析批次原始文件路径，兼容相对 storage 路径与历史绝对路径。
+
+    所有候选路径解析后都必须位于当前 `settings.storage_path` 根目录内，且为存在的文件。
+    """
+    text = (stored_path or "").strip()
+    if not text or "\x00" in text:
+        return None
+    root = settings.storage_path.resolve()
+    candidates: list[Path] = []
+    p = Path(text)
+    try:
+        if p.is_absolute():
+            candidates.append(p)
+        else:
+            candidates.extend([root / p, p])
+    except OSError:
+        pass
+    # 迁移目录/容器路径变化时，从 uploads/imports/... 截取后缀拼到当前 storage 根
+    normalized = text.replace("\\", "/")
+    idx = normalized.find("uploads/imports/")
+    if idx >= 0:
+        rel = normalized[idx:]
+        if ".." not in rel.split("/"):
+            candidates.append(root / rel)
+    for candidate in candidates:
+        try:
+            resolved = candidate.resolve()
+        except OSError:
+            continue
+        if resolved.is_relative_to(root) and resolved.is_file():
+            return resolved
+    return None
+
+
+def cleanup_batch_source_file(stored_path: str) -> None:
+    """删除批次时同步清理原始 docx 文件（仅清理 storage 根目录内的安全路径）。"""
+    path = resolve_import_source_file(stored_path)
+    if path is None:
+        return
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as exc:
+        logger.warning("清理导入原文件失败 %s: %s", stored_path, exc)
+
+
+def refresh_batch_counts(batch: ImportBatch) -> None:
+    """按 `batch.records` 实际状态重算 success/failed，并修正重试后可确认批次的 failed 状态。"""
+    rows = list(batch.records or [])
+    failed = sum(1 for r in rows if r.status == "error")
+    success = sum(1 for r in rows if r.status in ("parsed", "confirmed"))
+    batch.total = len(rows) if batch.total else batch.total
+    batch.success = success
+    batch.failed = failed
+    if batch.status == "failed" and failed == 0 and success > 0:
+        batch.status = "parsed"
+        batch.error = ""
+        batch.dead_letter_reason = ""
+        batch.lease_until = None
+        batch.next_retry_at = None
+
+
 async def retry_failed_records(session: AsyncSession, batch: ImportBatch) -> dict:
     """重试失败记录：重新解析原文档，只回填状态为 error 的记录。
 
     - 批次本身解析失败（status=failed）或无任何记录时，整批重建解析记录（同一批次行保留，
       审计链不断）；
-    - 其余情况只重试 `status == "error"` 的记录，成功解析的记录保持不变（不重复入库）。
+    - 其余情况只重试 `status == "error"` 的记录，成功解析的记录保持不变（不重复入库）；
+      失败记录全部恢复后将批次从 `failed` 拉回 `parsed` 并同步成功/失败计数。
     """
-    path = Path(settings.storage_path / batch.file_path)
-    if not batch.file_path or not path.is_file():
+    if batch.status in ("confirming", "parsing"):
+        raise HTTPException(409, "该批次正在确认中，请稍后刷新重试")
+    path = resolve_import_source_file(batch.file_path)
+    if path is None:
         raise HTTPException(400, "原始导入文件已被清理，无法重试；请重新上传该文档")
+    source_arg = str(path)
     image_dir = settings.storage_sub("uploads", "images")
     doc_kind, meta, records = await asyncio.to_thread(
-        parse_any_docx, batch.file_path, str(image_dir), "/storage/uploads/images", batch.filename,
+        parse_any_docx, source_arg, str(image_dir), "/storage/uploads/images", batch.filename,
     )
     by_seq = {idx: _record_payload(rec) for idx, rec in enumerate(records, start=1)}
     errors_by_seq = {idx: rec.get("errors", []) for idx, rec in enumerate(records, start=1)}
@@ -177,6 +246,7 @@ async def retry_failed_records(session: AsyncSession, batch: ImportBatch) -> dic
             ))
         batch.doc_kind = doc_kind
         batch.meta_json = meta
+        batch.report_fingerprint = import_identity.build_report_fingerprint(doc_kind, meta, records)
         batch.total = len(by_seq)
         batch.success = success
         batch.failed = failed
@@ -208,10 +278,23 @@ async def retry_failed_records(session: AsyncSession, batch: ImportBatch) -> dic
         row.parse_error = ""
         row.status = "parsed"
         resolved += 1
-    still_failed = retried - resolved
+    await session.flush()
+    await session.refresh(batch, attribute_names=["records"])
+    refresh_batch_counts(batch)
     if resolved:
-        batch.failed = max(int(batch.failed or 0) - resolved, 0)
-        batch.success = int(batch.success or 0) + resolved
+        all_rows = list(batch.records or [])
+        remaining = sum(1 for r in all_rows if r.status == "error")
+        batch.report_fingerprint = import_identity.build_report_fingerprint(
+            doc_kind, batch.meta_json or {}, [
+                {"title": r.title} for r in all_rows if r.status != "discarded"
+            ],
+        )
+        if remaining == 0 and batch.status in ("failed", "parsed"):
+            batch.error = ""
+            batch.dead_letter_reason = ""
+            batch.lease_until = None
+            batch.next_retry_at = None
+    still_failed = retried - resolved
     return {
         "batch_id": batch.id, "scope": "failed",
         "retried": retried, "resolved": resolved, "still_failed": still_failed,

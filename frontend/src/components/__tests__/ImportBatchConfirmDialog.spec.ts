@@ -2,6 +2,12 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { ElMessageBox } from 'element-plus'
+
+vi.mock('element-plus', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('element-plus')>()
+  return { ...actual, ElMessageBox: { ...actual.ElMessageBox, confirm: vi.fn() } }
+})
 
 import {
   clientMockFactory,
@@ -88,6 +94,44 @@ describe('ImportBatchConfirmDialog', () => {
       batch_ids: [11],
       tester_selections: [{ batch_id: 11, user_ids: [2] }],
     })
+    wrapper.unmount()
+  })
+
+  it('批量确认遇业务指纹重复时询问用户，确认后以 allow_duplicate 重提', async () => {
+    const confirmMock = vi.mocked(ElMessageBox.confirm)
+    confirmMock.mockResolvedValue('confirm' as never)
+    let calls = 0
+    postMock.mockImplementation(async (url: string) => {
+      if (url === '/imports/tester-preview') return { data: { groups: [] } }
+      if (url === '/imports/batch-confirm') {
+        calls += 1
+        if (calls === 1) {
+          return {
+            data: {
+              confirmed: 0, skipped: 0, failed: 1, report_ids: [],
+              details: [{ batch_id: 11, filename: 'a.docx', status: 'failed', detail: '检测到历史上传过相同报告' }],
+            },
+          }
+        }
+        return { data: { confirmed: 1, skipped: 0, failed: 0, report_ids: [101], details: [] } }
+      }
+      return { data: {} }
+    })
+
+    const wrapper = mount(ImportBatchConfirmDialog, {
+      props: { modelValue: true, batchIds: [11] },
+      global: { plugins: [ElementPlus], stubs: { 'el-dialog': DialogStub } },
+    })
+    await flushPromises()
+    const btn = wrapper.findAll('button').find((b) => b.text().includes('确认入库'))
+    await btn!.trigger('click')
+    await flushPromises()
+
+    expect(calls).toBe(2)
+    const submits = postMock.mock.calls.filter(([u]) => u === '/imports/batch-confirm')
+    expect(submits[0]?.[1]).toMatchObject({ allow_duplicate: false })
+    expect(submits[1]?.[1]).toMatchObject({ allow_duplicate: true })
+    expect(wrapper.emitted('success')?.[0]?.[0]).toMatchObject({ confirmed: 1 })
     wrapper.unmount()
   })
 })

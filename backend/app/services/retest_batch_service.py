@@ -813,9 +813,31 @@ async def rollback_round_for_deleted_report(
 
         else:
 
-            # 历史轮次无 prev_status_map：若曾形成修复结论则退回修复中并保留 is_retest
-
+            # 历史轮次无 prev_status_map：优先参考更早轮次的结论，其次按当前 is_retest 推断
             prev_status = VulStatus.FIXING if vul.is_retest and vul.status == VulStatus.FIXED else int(vul.status)
+            earlier_ids = (
+                await session.execute(
+                    select(TestingPlanRetestRound.id).where(
+                        TestingPlanRetestRound.plan_id == plan_id,
+                        TestingPlanRetestRound.round_no < round_no,
+                    )
+                )
+            ).scalars().all()
+            prior_conc = (
+                await session.execute(
+                    select(VulRetestRecord.conclusion)
+                    .where(
+                        VulRetestRecord.vul_id == vid,
+                        VulRetestRecord.conclusion.is_not(None),
+                        VulRetestRecord.revoked_at.is_(None),
+                        VulRetestRecord.round_id.in_(earlier_ids or [0]),
+                    )
+                    .order_by(VulRetestRecord.create_time.desc(), VulRetestRecord.id.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if prior_conc == "fixed":
+                prev_status = VulStatus.FIXED
 
         if vul.status != prev_status:
 

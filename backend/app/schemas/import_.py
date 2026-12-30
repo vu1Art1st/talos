@@ -83,6 +83,7 @@ class BatchConfirmIn(BaseModel):
     testing_plan_id: int | None = None  # 统一关联的渗透测试工单
     asset_id: int | None = None  # 统一入库到已有资产（随工单联动默认，可覆盖）
     tester_selections: list[BatchTesterSelectionIn] = []  # 按批次显式选择追加的认领者
+    allow_duplicate: bool = False  # 用户确认后允许导入业务指纹重复的批次
 
 
 class ImportTesterPreviewIn(BaseModel):

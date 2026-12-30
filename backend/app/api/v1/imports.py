@@ -1,7 +1,6 @@
 import logging
 import uuid
 from io import BytesIO
-from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile
@@ -167,10 +166,11 @@ async def _confirm_one_batch(
             batch_id=bid, filename=batch.filename, status="skipped",
             detail="没有可入库的记录（可能已全部确认）",
         ), None
+    filename = batch.filename  # rollback 会过期 ORM 属性，先缓存本地字符串避免异步懒加载
     try:
         result = await import_service.confirm_batch_internal(
             session, batch, user,
-            None, body.asset_id, None, body.testing_plan_id, False, tester_user_ids,
+            None, body.asset_id, None, body.testing_plan_id, body.allow_duplicate, tester_user_ids,
         )
         if not result.replayed:  # 幂等重放不写审计（未产生新的业务变更）
             await audit(session, request, "import_confirm", user, {
@@ -182,16 +182,23 @@ async def _confirm_one_batch(
         ), result.report_id
     except HTTPException as exc:
         await session.rollback()
-        # 409 = 并发确认抢占失败（P0-2）：不算失败，按 skipped 提示稍后刷新即可
-        status = "skipped" if exc.status_code == 409 else "failed"
+        # 并发确认中（409 且提示稍后重试）按 skipped 处理；查重拦截（409 duplicate_import_report）
+        # 必须作为 failed 透出明确原因，让用户知道是重复报告而非「稍后刷新即可」。
+        detail_msg = (
+            str(exc.detail.get("message") or "请求冲突")
+            if isinstance(exc.detail, dict)
+            else str(exc.detail)
+        )
+        busy = exc.status_code == 409 and exc.detail == import_service.CONFIRM_BUSY_MSG
+        status = "skipped" if busy else "failed"
         return BatchConfirmItemOut(
-            batch_id=bid, filename=batch.filename, status=status, detail=str(exc.detail),
+            batch_id=bid, filename=filename, status=status, detail=detail_msg,
         ), None
     except Exception:
         await session.rollback()
         logger.exception("批量确认批次 %s 失败", bid)
         return BatchConfirmItemOut(
-            batch_id=bid, filename=batch.filename, status="failed",
+            batch_id=bid, filename=filename, status="failed",
             detail="确认失败，请重试或进入预览逐批处理",
         ), None
 
@@ -424,15 +431,31 @@ async def update_record(
     record = await get_or_404(session, ImportRecord, record_id, "记录不存在")
     if record.status == "confirmed":
         raise HTTPException(400, "已确认入库的记录不能修改")
+    batch = await session.get(ImportBatch, record.batch_id)
+    if batch is not None and batch.status == "confirming":
+        raise HTTPException(409, "该批次正在确认中，请稍后刷新重试")
+    if record.status not in ("parsed", "error"):
+        raise HTTPException(400, "仅待确认或解析异常状态的记录支持修改")
     changes: list[tuple[str, str, str]] = []
     for k, v in body.model_dump(exclude_none=True).items():
         changes.append((k, str(getattr(record, k, "") or ""), str(v)))
         setattr(record, k, v)
+    # 等级被人工修正后，若与汇总表已一致则同步消除不一致提示
+    if "level" in body.model_dump(exclude_none=True):
+        rec_level_summary = _map_level_report(record.level_summary_text or "")
+        record.level_mismatch = bool(
+            record.level_summary_text and rec_level_summary is not None
+            and rec_level_summary != record.level
+        )
     await import_governance.record_changes(session, record, changes, user)
     if record.title and record.status == "error":
         record.status = "parsed"
         record.parse_error = ""
     await session.commit()
+    if batch is not None:
+        await session.refresh(batch, attribute_names=["records"])
+        import_governance.refresh_batch_counts(batch)
+        await session.commit()
     await session.refresh(record)
     return record
 
@@ -466,8 +489,12 @@ async def merge_record(
     record = await get_or_404(session, ImportRecord, record_id, "记录不存在")
     if record.status == "confirmed":
         raise HTTPException(400, "已确认入库的记录不能调整合并目标")
-    if body.vul_id is not None and await session.get(Vul, body.vul_id) is None:
-        raise HTTPException(400, "目标漏洞不存在")
+    if record.status not in ("parsed", "error"):
+        raise HTTPException(400, "仅待确认状态的记录可调整合并目标")
+    if body.vul_id is not None:
+        target_vul = await session.get(Vul, body.vul_id)
+        if target_vul is None:
+            raise HTTPException(400, "目标漏洞不存在")
     record.merge_vul_id = body.vul_id
     await session.commit()
     await session.refresh(record)
@@ -535,6 +562,14 @@ async def discard_record(
     if record.status == "confirmed":
         raise HTTPException(400, "已确认入库的记录不能丢弃")
     record.status = "discarded"
+    batch = await session.get(ImportBatch, record.batch_id)
+    if batch is not None:
+        if batch.status == "confirming":
+            raise HTTPException(409, "该批次正在确认中，请稍后刷新重试")
+        await session.refresh(batch, attribute_names=["records"])
+        # 剩余无 parsed 记录且批次已确认过部分记录或仅剩 discarded 时，保持状态准确
+        if batch.status == "failed":
+            import_governance.refresh_batch_counts(batch)
     await session.commit()
     return record
 
@@ -573,8 +608,8 @@ async def preview_batch(
 ):
     """在线预览导入原文件：直接返回原始 DOCX，由前端 File Viewer 渲染。"""
     batch = await get_or_404(session, ImportBatch, batch_id, "导入批次不存在")
-    path = Path(batch.file_path)
-    if not path.is_file():
+    path = import_governance.resolve_import_source_file(batch.file_path)
+    if path is None:
         raise HTTPException(404, "导入文件已被清理")
     filename = quote(batch.filename or path.name)
     return FileResponse(
@@ -590,6 +625,11 @@ async def delete_batch(
     _: User = Depends(require_perm("import:manage")),
     session: AsyncSession = Depends(get_session),
 ):
+    batch = await session.get(ImportBatch, batch_id)
+    if batch is not None and batch.status in ("parsing", "confirming"):
+        raise HTTPException(409, "批次正在处理中，请等待完成后再删除")
     await delete_by_id_if_exists(session, ImportBatch, batch_id)
     await session.commit()
+    if batch is not None:
+        import_governance.cleanup_batch_source_file(batch.file_path)
     return {"msg": "删除成功"}

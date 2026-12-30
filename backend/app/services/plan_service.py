@@ -253,6 +253,34 @@ async def retest_triggered_report_ids(
             )
         ).scalars().all()
     )
+    # 多轮主线链（第 N 轮 src_report_id 指第 N-1 轮报告）沿血缘链回溯祖先报告，
+    # 使仅由后续轮次覆盖到的初测源报告同样视为已发起过复测（不误标无血缘关系的新建报告）。
+    edge_rows = (
+        await session.execute(
+            select(TestingPlanRetestRound.src_report_id, Report.id)
+            .join(Report, Report.id == TestingPlanRetestRound.report_id)
+            .where(TestingPlanRetestRound.src_report_id.is_not(None))
+        )
+    ).all()
+    parents: dict[int, set[int]] = {}
+    for src_id, rep_id in edge_rows:
+        parents.setdefault(int(rep_id), set()).add(int(src_id))
+    queue = list(parents.keys())
+    seen = set(queue)
+    while queue:
+        cur = queue.pop()
+        for parent_id in parents.get(cur, ()):
+            if parent_id not in seen:
+                seen.add(parent_id)
+                queue.append(parent_id)
+    if seen:
+        triggered.update(
+            (
+                await session.execute(
+                    select(Report.id).where(Report.id.in_(seen), Report.id.in_(ids))
+                )
+            ).scalars().all()
+        )
     src_section = aliased(ReportSection)
     cov_section = aliased(ReportSection)
     covered_report = aliased(Report)
