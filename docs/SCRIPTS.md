@@ -109,15 +109,15 @@
 - **调用**：`bash scripts/upgrade.sh [--no-backup] [--no-pull] [--anchor]`（仓库根目录，见脚本 3-8 行）。
 - **依赖**：`.env`（37 行强制校验）、`git`、`docker`；内部依次调用备份脚本、`scripts/notify.sh`、`scripts/migrate.sh`、`python -m scripts.backfill_retest`、`python -m scripts.backfill_retest_src_report` 与 `python -m scripts.backfill_report_mandays`。
 - **执行场景**：服务器版本升级；**不要**只 `git pull` 后 `up -d`（DEPLOY.md:336）。
-- **关键顺序约定**：数据库迁移在 api 启动**之前**用一次性容器执行（脚本 10-11 行注释），避免 `create_all` 抢先建表导致迁移冲突。
+- **关键顺序约定**：数据库迁移前先 `docker compose stop api worker worker-light` 停掉旧业务容器（消除「旧代码在新结构上边跑边迁移」的窗口），再经 `scripts/migrate.sh` 用一次性 `migrate` 服务执行 Alembic（脚本内部 `pg_advisory_lock` 串行化），随后的回填脚本也在一次性 `migrate` 容器内运行，全部完成后才 `docker compose up -d` 启动新版全量服务；生产 `api` 启动不执行 `create_all`（只写种子数据），不会抢建表。
 - **失败影响（2026-09-22 整改）**：**硬依赖**（`git pull` / 镜像构建 / 数据库迁移）失败即中止（`set -euo pipefail`，报错本身即告警）；**可失败的维护步骤**一律 fail-open 但不允许静默——经 `record_warning` 登记后，升级末尾统一汇总打印并渠道通知：升级前备份失败、构建缓存清理失败（`builder prune`）及三个回填步骤失败。起因：`[4.6/5]` 源报告回填曾静默失败（原 `|| echo` 的单行提示被后续输出淹没），导致报告维度复测三态长期显示「未发起复测」而无人察觉。
 - **2026-09-30 验证补充**：升级完成后执行 `sudo docker compose config --services`，服务清单不得包含 `gotenberg`；再检查 `/api/health/ready` 不含 `gotenberg` 项，并访问报告预览页确认 File Viewer DOCX 渲染与“打印 / 另存为 PDF”正常。
 - **备注**：**2026-09-17 已修复 S-5** —— 原 `sudo docker compose …` 硬编码全部改为 `$DOCKER`，并在脚本第 16-18 行 source `scripts/docker-cmd.sh`（root → `docker`，非 root → `sudo docker`，且尊重调用方预设的 `$DOCKER`）。
 
 ### 2.2 `migrate.sh` — 生产库结构迁移
 
-- **用途**：在 api 容器内以 Alembic 为准演进 PostgreSQL 表结构（幂等）。
-- **调用**：`bash scripts/migrate.sh`（脚本正文仅一条命令：`$DOCKER compose run --rm api python -m scripts.migrate`，见第 14 行）。
+- **用途**：在独立的一次性 `migrate` 服务容器内以 Alembic 为准演进 PostgreSQL 表结构（幂等，带 advisory lock 防并发）。
+- **调用**：`bash scripts/migrate.sh`（内部执行 `$DOCKER compose run --rm migrate` 一次性迁移服务，不占用 `api` 运行容器；`backend/scripts/migrate.py` 内使用 PostgreSQL `pg_advisory_lock` 串行化并发迁移）。
 - **依赖**：`docker`、`.env`、已完成构建的 api 镜像。
 - **执行场景**：每次发布后；`restore.sh:77` 提示恢复数据后须先跑本脚本再访问页面。
 - **失败影响**：`set -euo pipefail`，迁移失败即中断（发布流程应中止）。
@@ -132,6 +132,7 @@
 - **执行场景**：每月 1 日 03:00（`install-cron.sh:13`）、MAJOR 发版（`upgrade.sh --anchor`）、跨机迁移前手工执行。
 - **失败影响**：任一步失败即 `set -e` 退出；失败时通过 `notify.sh` 告警（98 行）。
 - **安全设计**：`acquire_lock` 用 `flock` 保证同一时刻仅一份备份（`backup-common.sh:52-58`）。
+- **一致性顺序**：先把 storage 同步到暂存目录（硬链接/拷贝）→ 再执行 `pg_dump` → 最后把 `pg_dump` 窗口内新落盘的文件增量补齐进暂存目录再打包，利用业务「先写文件、后写数据库引用」的不变量消除 `pg_dump` 与 `tar` 并行导致的跨时间切片引用缺失。
 
 ### 2.4 `backup-incremental.sh` — 差异快照
 

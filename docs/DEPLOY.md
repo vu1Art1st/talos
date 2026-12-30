@@ -316,9 +316,9 @@ bash scripts/backup-incremental.sh  # 差异快照：每日 02:00 + 每次 upgra
 1. 旧机器（建议先停写以保证一致性）：
 
    ```bash
-   docker compose stop api worker    # 暂停写入
+   docker compose stop api worker worker-light    # 暂停写入
    bash scripts/backup.sh            # 生成 backups/<时间戳>/
-   docker compose start api worker   # 如需继续对外服务可重新拉起
+   docker compose start api worker worker-light   # 如需继续对外服务可重新拉起
    ```
 
 2. 把这些拷到新机器：仓库代码、`.env`（凭证必须与备份来源一致）、`backups/<时间戳>/` 整个目录。
@@ -582,8 +582,11 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File E:\GitRepo\Talos\dev.ps1
 响应形如 `{"status":"ready","checks":{"database":{"ok":true,"required":true},"redis":{...},"worker":{...}}}` ——
 只含依赖名、`ok` 与归类后的原因文案，**不含 DSN / 凭据 / 内网地址**。
 
-worker 心跳键为 `arq:health-check`（worker 每 30s 续期，TTL 61s）：探针读到该键才认为有存活 worker，
-故「Redis 通但 worker 全挂」同样会返回 503。
+worker 采用轻重队列分离部署：轻任务 worker（`worker-light`，队列 `arq:queue`）维护心跳键 `arq:health-check`，
+重任务 worker（`worker`，队列 `arq:queue:heavy`，跑 Word 解析与报告导出）维护 `arq:health-check:heavy`
+（每 30s 续期，TTL 61s）：探针读到轻量心跳键即认为有存活 worker（重任务心跳作为 `worker_heavy` 非阻断项
+一并返回并在指标中暴露）；两个容器各自配了 Docker `healthcheck`（`python -m scripts.worker_healthcheck`），
+心跳缺失会被 Docker 标记为 `unhealthy`。
 
 ```bash
 curl -s -o /dev/null -w 'health=%{http_code}\n'  http://127.0.0.1/api/health
@@ -606,8 +609,8 @@ curl -s http://127.0.0.1/api/health/metrics | head -40
 - 兜底扫描：worker 侧 cron 每 5 分钟；无队列形态（`VP_DISABLE_QUEUE=1`）由 API 进程内每 5 分钟一次。
 - 可调参数：`VP_TASK_LEASE_SECONDS`（须显著大于单次最长任务耗时）、`VP_TASK_MAX_ATTEMPTS`、
   `VP_TASK_BACKOFF_SECONDS`。
-- 幂等：任务重试不会重复生成章节 / 漏洞 / 复测轮次 / 报告文件（导出按状态短路，通知按幂等键抢占，
-  报告导入按批次状态机与 `export_jobs.dedup_key` 去重）。
+- 幂等与执行互斥：任务进入执行体前通过数据库条件更新（CAS）原子抢占运行租约，队列重复投递或并发扫描
+  只有一个进程能执行；ARQ 队列层不叠加二次重试（`max_tries=1`），重试统一由业务退避 + 周期扫描投递到对应队列。
 
 ```bash
 # 查看最近的导出任务与重试/死信状态
@@ -687,7 +690,8 @@ sudo docker compose run --rm api python -m scripts.enable_trgm_indexes
 ```bash
 sudo docker compose ps                                        # 各服务状态与端口
 sudo docker compose logs -f api --tail 200                    # 后端日志（跟踪）
-sudo docker compose logs --tail 200 worker                    # worker 日志（导入解析 / 报告导出在其执行）
+sudo docker compose logs --tail 200 worker                    # 重任务 worker 日志（导入解析 / 报告导出）
+sudo docker compose logs --tail 200 worker-light              # 轻任务 worker 日志（通知投递 / 安全邮件 / cron）
 sudo docker compose exec -T api python -c "from app.core.config import settings; print(settings.APP_VERSION)"
 sudo docker compose exec -T api python -m alembic current     # 当前迁移版本
 ```
@@ -731,9 +735,13 @@ sudo docker builder prune --filter "until=168h" -f              # 清理 7 天�
 ### 只重建单个服务
 
 ```bash
-sudo docker compose up -d --build api worker    # 仅后端（导入解析 / 报告导出在 worker，务必一并重建）
+sudo docker compose up -d --build api worker worker-light    # 仅后端（解析/导出在 worker，通知在 worker-light，须一并重建）
 sudo docker compose up -d --build frontend      # 仅前端
 ```
 
-> 导入解析（`parse_import_task`）与报告导出（`export_report_task`）由 **worker** 容器执行，
-> 只重建 `api` 不会让解析 / 导出相关的代码改动生效。
+> 导入解析（`parse_import_task`）与报告导出（`export_report_task`）由 **worker（重任务）** 容器执行，
+> 渠道通知投递与账户邮件由 **worker-light（轻任务）** 容器执行；只重建 `api` 不会让后台任务代码改动生效。
+> 表结构迁移统一由一次性 `migrate` 服务执行（Alembic advisory lock 串行化），`api` 与 `worker` 均在其
+> 成功完成后才启动（`depends_on: service_completed_successfully`），生产 API 启动不再执行 `create_all`。
+> 图片在 Docker 部署下由 FastAPI 鉴权后返回 `X-Accel-Redirect`，前端 Nginx 经只读挂载的 `storage_data`
+> 卷在 `internal` 路径直接下发文件（直连 API 自动回退文件流），既保证图片不入库鉴权也不占 API 进程并发。

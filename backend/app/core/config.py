@@ -15,7 +15,7 @@ class Settings(BaseSettings):
     APP_NAME: str = "Talos"
     # 版本号遵循语义化版本 x.y.z，发布时同步更新 docs/RELEASE.md 与 frontend/package.json
     # （登录页右下角版本号由前端构建时从 package.json 注入，随 APP_VERSION 保持一致）
-    APP_VERSION: str = "3.0.2"
+    APP_VERSION: str = "3.1.0"
     DEBUG: bool = False
     # 系统标准时区（IETF 名称）：业务时间统一按此时区写入与展示，默认 UTC+8 北京时间
     TIMEZONE: str = "Asia/Shanghai"
@@ -86,6 +86,22 @@ class Settings(BaseSettings):
     DISABLE_REDIS: bool = False
     # 为 True 时不连接 arq 队列，后台任务在 API 进程内执行（测试/单机部署）
     DISABLE_QUEUE: bool = False
+
+    # 队列轻重分离（ARQ queue_name）：默认队列跑通知/邮件/cron 兜底（轻任务），
+    # 重量队列跑 Word 解析与 DOCX 导出，避免慢通知或高耗时导出互相挤占并发槽。
+    QUEUE_NAME_LIGHT: str = "arq:queue"
+    QUEUE_NAME_HEAVY: str = "arq:queue:heavy"
+    # 进程内执行形态（DISABLE_QUEUE=true 或 Redis 降级）的最大并发后台任务数，防止打爆 API 进程
+    INLINE_TASK_CONCURRENCY: int = 4
+
+    # 图片下发模式：
+    # - file：FastAPI 鉴权后直接流式返回文件（本地直连 API、无 Nginx 场景默认）；
+    # - xaccel：FastAPI 仅做鉴权与引用可见性校验，返回 `X-Accel-Redirect` 交给前端 Nginx
+    #   的 internal location 直接读磁盘发文件，避免图片字节穿过 FastAPI 占用连接并发。
+    IMAGE_DELIVERY: str = "file"
+    # 生产容器是否允许启动时执行 create_all：默认 False（表结构唯一由 Alembic 迁移管理），
+    # 仅本地开发/测试需自动建表时开启，避免 create_all 与迁移并发导致表冲突。
+    AUTO_CREATE_SCHEMA: bool = False
 
     # 后台任务租约与重试（P0-3）：
     # - LEASE_SECONDS：任务持有时长，超租约且无心跳的任务由启动回收扫描接管；

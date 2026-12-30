@@ -25,6 +25,25 @@
 
 ---
 
+## [3.1.0] - 2026-12-30
+
+### 新增
+
+- **队列轻重分离与执行互斥**：ARQ 拆分为轻任务队列（`VP_QUEUE_NAME_LIGHT`，默认 `arq:queue`：渠道通知、安全邮件、SLA/清理/回收 cron）与重任务队列（`VP_QUEUE_NAME_HEAVY`，默认 `arq:queue:heavy`：Word 报告解析、DOCX 导出、导入自动导出），避免慢 Webhook/SMTP 或高耗时导出互相挤占并发。新增数据库 CAS 运行抢占（`task_lifecycle.claim_task_run` 与解析状态条件迁移）互斥执行同一任务；ARQ 层重试关闭（`max_tries=1`、`retry_jobs=False`），统一由业务退避 + 轻量 worker 周期扫描重投（投递带唯一 job_id 后缀避免保留期去重拦截）；`dispatch` 识别 `enqueue_job` 返回 `None` 时不再静默丢任务，进程内执行增加全局并发信号量（`VP_INLINE_TASK_CONCURRENCY`，默认 4）。
+- **图片下发 `X-Accel-Redirect` 加速**：新增 `VP_IMAGE_DELIVERY`（默认 `file`，Docker Compose 默认 `xaccel`）。图片 URL、富文本引用与鉴权/数据范围校验保持不变，经前端 Nginx 请求（携带 `X-Talos-Accel: 1` 反代头）鉴权通过后返回 `X-Accel-Redirect` 跳转 Nginx `internal` 路径 `/_talos_storage/` 直接读卷下发文件；前端容器只读挂载 `storage_data`，直连 API 自动回退 `FileResponse`。预置头像仍走原端点下发；报告 Word 导出直接本地化磁盘文件不受影响。新增图片全链路回归（鉴权边界、直连回退、模拟 Nginx 内部转发、富文本图片上传 → Word 导出内嵌 → 二次导入图片识别）。
+- **迁移原子先行与生产禁 `create_all`**：新增一次性 `migrate` Compose 服务，在 `api` 与各 `worker` 启动前通过 Alembic 迁移数据库（`scripts/migrate.py` 使用 PostgreSQL advisory lock 串行化多副本迁移）；生产 API 启动（`VP_AUTO_CREATE_SCHEMA=false` 且非 DEBUG/免队列模式）不再执行 `Base.metadata.create_all`，只幂等写入内置角色/字典/SLA 种子数据。新增环境变量 `VP_QUEUE_NAME_LIGHT` / `VP_QUEUE_NAME_HEAVY` / `VP_INLINE_TASK_CONCURRENCY` / `VP_IMAGE_DELIVERY` / `VP_AUTO_CREATE_SCHEMA`。
+- **容器健康自愈与可观测闭环**：`api`（HTTP `/api/health/live`）、`worker-light`、`worker`（各自独立 Redis 心跳键 `python -m scripts.worker_healthcheck`）与 `frontend` 全部配置 Docker `healthcheck`，`depends_on` 同时约束 `migrate` 成功退出与 `api` 健康就绪；`/api/health/metrics` 新增 `talos_arq_queue_depth{queue="light"|"heavy"}` 与 `talos_tasks_expired_lease` 指标，就绪探针新增非阻断的 `worker_heavy` 心跳状态。
+
+### 变更
+
+- **会话与限流 Redis 故障 fail-closed**：显式 `VP_DISABLE_REDIS=true` 的单机开发/测试仍走进程内内存计数；配置了 Redis 但运行中不可达时，`token_store`（refresh token 轮换）与 `ratelimit`（登录/密码重置/PAT 限流）不再降级本地内存，统一抛 `SharedStateUnavailable` 并返回 HTTP 503（防多实例间已轮换 refresh token 被跨实例重放）。
+- **部署拓扑调整**：Docker Compose 由原五服务调整为 `postgres`、`redis`、一次性 `migrate`、`api`、`worker-light`（轻任务）与 `worker`（重任务）及 `frontend`。`upgrade.sh` 迁移前先停掉旧 `api`/`worker`/`worker-light`，迁移与数据回填均在一次性 `migrate` 容器内完成后再拉起全量服务；`restore.sh` 改为在独立容器解包 storage 并完成 Alembic 迁移后再启动业务容器。
+- **备份一致性窗口对齐**：`backup.sh` 与 `backup-incremental.sh` 由「`pg_dump` 与文件打包并行执行」改为「先同步 storage 到暂存区 → 再 `pg_dump` → 增量补齐导出窗口内新落盘的文件 → 打包」，利用业务「先写文件、后写数据库引用」的不变量保证 DB 引用的图片/附件完整包含在备份中。
+- **导入与文件存储优化**：导入原文件改为分块流式落盘（`fsync` 后同卷原子改名，临时文件位于目标卷内避免跨盘 move 失败）并记录 storage 相对路径；启用队列时导入确认后的自动 DOCX 导出投递到重任务队列异步执行（无队列模式保持同步即时生成）；基础错误响应与 503/500/422/400 响应统一返回 `request_id` 并设置 `X-Request-Id` 响应头，前端 toast 与错误页展示请求追踪号便于定位日志。
+- **运维脚本与文档同步**：`README.md` / `README_EN.md` 架构图重绘为含双队列、内部图片加速、迁移前置、外部出站隔离、健康与备份闭环的真实部署拓扑；`docs/DEPLOY.md` 与 `docs/SCRIPTS.md` 同步双 worker 与迁移顺序说明；E2E 报告下载链路弹窗确认等待逻辑改为等待浮层关闭，消除因过渡动画导致的偶发超时。
+
+---
+
 ## [3.0.2] - 2026-12-30
 
 ### 修复

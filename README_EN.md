@@ -204,25 +204,42 @@ You can query vulnerabilities, stats, and both ticket types; create/update penet
 
 ```mermaid
 flowchart LR
-    U[Browser / API Client] --> N[Frontend Nginx :27012]
+    U[Browser / Open API Client] -->|Same-origin HTTPS / HTTP| N[Frontend Nginx :27012]
     N -->|Static assets| S[Vue 3 SPA]
-    N -->|Same-origin /api & /storage| A[FastAPI API]
-    A --> P[(PostgreSQL 16)]
-    A --> R[(Redis 7)]
-    A -->|enqueue jobs| R
-    R --> W[ARQ Worker]
-    W --> P
-    A --> D[storage_data volume]
-    W --> D
+    N -->|/api reverse proxy| A[FastAPI API]
+    N -->|/storage auth proxy| A
+    A -->|X-Accel-Redirect after auth| N
+    N -->|internal location reads file directly| D[(storage_data volume)]
+
+    A --> P[(PostgreSQL 16<br/>Single source of truth)]
+    A -->|Refresh token rotation & rate limits<br/>fail-closed on Redis failure| R[(Redis 7)]
+    A -->|Light jobs: webhooks / security email| RL[ARQ light queue arq:queue]
+    A -->|Heavy jobs: Word parse / DOCX export| RH[ARQ heavy queue arq:queue:heavy]
+    RL --> WL[ARQ light worker pool<br/>+ cron jobs]
+    RH --> WH[ARQ heavy worker pool]
+    WL --> P
+    WH --> P & D
+    WL -->|Isolated outbound pool| EXT[SMTP / WeCom / DingTalk Webhooks]
+    M[One-shot migrate service<br/>Alembic with advisory lock] -.-> P
 ```
 
 | Layer | Stack |
 |---|---|
 | Backend | Python 3.12 (Docker) / 3.14 (local), FastAPI, Pydantic v2, SQLAlchemy 2.0 (async), Alembic |
-| Data & background jobs | PostgreSQL 16 (single database stack everywhere), Redis 7, ARQ task queue (report export, Word parsing, notification delivery, SLA scans) |
+| Data & background jobs | PostgreSQL 16 (single database stack everywhere), Redis 7, ARQ **split light/heavy queues** (parsing & export on the heavy queue, notifications & email on the light queue; DB CAS claim mutex + single retry track) |
 | Frontend | Vue 3 (`<script setup>` + TypeScript), Vite 8, Pinia, Element Plus, Tailwind CSS 4, ECharts, TipTap 3, Radix Colors |
 | Document processing | python-docx (parsing), html4docx + Pygments (DOCX export), File Viewer (in-browser preview and print — no LibreOffice dependency) |
-| Deployment | Five Docker Compose services: `postgres`, `redis`, `api`, `worker`, `frontend`; only the frontend port is published, persisted via `pg_data` and `storage_data` volumes |
+| Deployment | Docker Compose services: `postgres`, `redis`, one-shot `migrate`, `api`, `worker-light`, `worker` (heavy jobs), and `frontend`; only the frontend port is published, persisted via `pg_data` and `storage_data` volumes |
+
+**Architectural resilience (since v3.1.0):**
+
+- **Atomic migrations first**: the one-shot `migrate` service runs Alembic under a PostgreSQL advisory lock before `api` or any worker starts. Production API startup never runs `create_all` (only idempotent seed data); `upgrade.sh` stops old `api` / `worker` containers before migrating.
+- **Queue isolation & claim mutex**: slow webhook/SMTP delivery cannot starve report parsing or DOCX export. Workers acquire leases via atomic database CAS updates, ARQ-level retries are disabled in favor of the DB backoff scheduler, and duplicate `job_id` rejections fall back instead of silently dropping jobs.
+- **Fail-closed session & rate-limit state**: when Redis is configured (and not explicitly disabled via `VP_DISABLE_REDIS=true`), token rotation and rate-limit operations return HTTP 503 on Redis failure instead of falling back to per-process memory.
+- **Decoupled image delivery**: image URLs, auth, and reference checks stay unchanged. Behind Nginx, authorized images are served via `X-Accel-Redirect` from an `internal` location (frontend mounts `storage_data` read-only); direct API calls transparently fall back to `FileResponse`, and Word export localizes files straight from disk.
+- **Non-blocking import confirm**: uploads stream to disk with chunked SHA-256 hashing and atomic renames; when ARQ is enabled, post-import DOCX generation runs asynchronously on the heavy queue.
+- **Healthchecks, metrics & trace IDs**: container healthchecks on `api` (HTTP live probe) and both worker pools (Redis heartbeat keys); Prometheus metrics for queue depth and expired task leases; `X-Request-Id` surfaced in error payloads, toast messages, and the error page.
+- **Consistent backups**: storage files are staged first, then `pg_dump` runs, then newly written files during the dump window are copied in — guaranteeing that every file referenced by the database snapshot exists in the backup.
 
 <details>
 <summary><strong>Repository layout</strong></summary>

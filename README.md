@@ -91,12 +91,14 @@ curl -fsS http://127.0.0.1:27012/api/health/ready
 
 > [!IMPORTANT]
 > 生产环境请保持 `VP_DEBUG=false`，使用强随机 `VP_SECRET_KEY` 和数据库口令，并定期备份数据卷 `pg_data` 与 `storage_data`。启用 HTTPS 后设置 `VP_COOKIE_SECURE=true`；配置密码找回或邮箱改绑时，同时设置 `VP_PUBLIC_BASE_URL`（公网访问地址）和 SMTP 参数。
+>
+> 首次 `docker compose up -d` 会先自动运行一次性 `migrate` 服务完成 Alembic 建表与迁移，成功后 `api` 和各 `worker` 才会启动；`api` 启动时只写入内置角色、字典与初始管理员，不再执行 `create_all`。
 
 ### 日常运维
 
 | 操作 | 命令 / 说明 |
 |---|---|
-| 一键升级 | `bash scripts/upgrade.sh`（备份 → 拉取代码 → 迁移数据库 → 重建镜像并重启） |
+| 一键升级 | `bash scripts/upgrade.sh`（备份 → 拉代码 → 重建镜像 → 停旧 api/worker → 一次性 `migrate` 迁移与回填 → 拉起新版全量服务） |
 | 手动迁移数据库 | `bash scripts/migrate.sh`（在启动新版本 API 前执行 Alembic 迁移） |
 | 备份 / 恢复 | `bash scripts/backup.sh` / `bash scripts/restore.sh backups/<时间戳>` |
 | 健康检查 | `GET /api/health/live`（进程存活）、`GET /api/health/ready`（依赖就绪）、`GET /api/health/metrics`（Prometheus 指标） |
@@ -204,25 +206,52 @@ curl -H "Authorization: Bearer tlp_your_token_here" \
 
 ```mermaid
 flowchart LR
-    U[浏览器 / 调用方] --> N[Frontend Nginx :27012]
+    U[浏览器 / 开放 API 调用方] -->|同源 HTTPS / HTTP| N[Frontend Nginx :27012]
     N -->|静态资源| S[Vue 3 SPA]
-    N -->|/api 与 /storage 同源反代| A[FastAPI API]
-    A --> P[(PostgreSQL 16)]
-    A --> R[(Redis 7)]
-    A -->|投递任务| R
-    R --> W[ARQ Worker]
-    W --> P
-    A --> D[存储卷 storage_data]
-    W --> D
+    N -->|/api 反向代理| A[FastAPI API]
+    N -->|/storage 鉴权反代| A
+    A -->|鉴权通过 X-Accel-Redirect 回包| N
+    N -->|internal 内部路径直接读文件<br/>不占用 API 进程| D[(存储卷 storage_data)]
+
+    A --> P[(PostgreSQL 16<br/>唯一业务事实源)]
+    A -->|Refresh Token 轮换与限流<br/>Redis 故障 fail-closed 503| R[(Redis 7)]
+    A -->|轻任务：通知投递 / 安全邮件| RL[ARQ 轻量队列 arq:queue]
+    A -->|重任务：Word 解析 / DOCX 导出| RH[ARQ 重任务队列 arq:queue:heavy]
+    RL --> WL[ARQ Worker 轻任务池<br/>含 SLA / 重试回收等 cron]
+    RH --> WH[ARQ Worker 重任务池]
+    WL --> P
+    WH --> P & D
+    WL -->|出站隔离：互不挤占并发槽| EXT[SMTP / 企微 / 钉钉 Webhook]
+
+    M[Migrate 一次性迁移容器<br/>Alembic 串行执行，成功后才启动 API/Worker] -.-> P
+
+    subgraph 运维与自愈闭环
+        HC[容器 Healthcheck<br/>API /live + Worker 心跳键]
+        MET[Prometheus 指标<br/>队列积压 / 超租约任务 / 磁盘与备份龄期]
+        BK[一致性备份<br/>storage 先暂存 → pg_dump → 增量补齐]
+    end
+    HC -.-> A & WL & WH
+    MET -.-> R & P
+    BK -.-> P & D
 ```
 
 | 层 | 选型 |
 |---|---|
 | 后端 | Python 3.12（Docker）/ 3.14（本地），FastAPI，Pydantic v2，SQLAlchemy 2.0 (async)，Alembic |
-| 数据库与任务 | PostgreSQL 16（全环境统一），Redis 7，ARQ 异步队列（报告导出、Word 解析、通知投递、SLA 扫描） |
+| 数据库与任务 | PostgreSQL 16（全环境统一），Redis 7，ARQ **轻重分离双队列**（Word 解析与 DOCX 导出在重队列，通知与邮件在轻队列，DB CAS 抢占互斥 + 单一重试轨） |
 | 前端 | Vue 3（`<script setup>` + TypeScript），Vite 8，Pinia，Element Plus，Tailwind CSS 4，ECharts，TipTap 3，Radix Colors |
 | 文档处理 | python-docx（解析）、html4docx + Pygments（DOCX 导出）、File Viewer（浏览器内预览与打印，无需 LibreOffice） |
-| 部署 | Docker Compose 五服务：`postgres`、`redis`、`api`、`worker`、`frontend`；仅前端映射宿主端口，数据持久化在 `pg_data` 和 `storage_data` |
+| 部署 | Docker Compose 服务：`postgres`、`redis`、一次性 `migrate`、`api`、`worker-light`、`worker`（重任务）与 `frontend`；仅前端映射宿主端口，数据持久化在 `pg_data` 和 `storage_data` |
+
+**架构健壮性设计（v3.1.0 起）：**
+
+- **迁移原子先行**：`migrate` 一次性服务在 `api` / `worker` 启动前执行 Alembic（PostgreSQL advisory lock 串行化）；生产 API 启动**不再执行 `create_all`**，只幂等补齐内置角色、字典与种子账号，彻底消除「应用启动抢建表」与「旧代码在新结构上边跑边迁移」的竞争窗口。`upgrade.sh` 在迁移前先停掉旧 `api` / `worker` 容器，迁移与回填全部在旧实例退出后执行。
+- **队列轻重隔离与执行互斥**：通知 Webhook / SMTP 等慢出站请求只在轻任务队列执行，不会挤占报告解析与导出并发。任务进入执行体前使用数据库条件更新（CAS）原子抢占租约，ARQ 队列层不再叠加二次重试（统一由业务退避 + 周期扫描调度），杜绝同一解析/导出任务被双进程并发执行产生重复数据；识别到 `job_id` 入队去重返回 `None` 时不会静默丢任务。
+- **会话与限流 fail-closed**：显式 `VP_DISABLE_REDIS=true` 的单机开发/测试允许进程内内存降级；配置了 Redis 但运行中 Redis 不可达时，Refresh Token 轮换与限流计数**拒绝请求并返回 503**（绝不回退本地内存导致多实例间令牌可重放或限流失效）。
+- **图片鉴权与下发解耦**：图片 URL 与富文本引用保持 `/storage/uploads/images/<name>` 不变，鉴权与引用可见性校验仍在 FastAPI 内完成；通过前端 Nginx 访问时由 `X-Accel-Redirect` 跳转 Nginx `internal` 路径直接发文件（`frontend` 容器只读挂载 `storage_data`），直连 API 自动回退 `FileResponse`；报告 Word 导出仍直接本地化 storage 文件，不受图片下发方式影响。
+- **导入确认不阻塞**：导入文件流式落盘并计算 SHA-256（分块读写、原子改名，文件记录 storage 相对路径），启用队列后自动 DOCX 导出投递重任务队列异步生成（无队列模式保持同步即时生成）。
+- **健康自愈与可观测闭环**：`api`、`worker-light`、`worker`（重任务）与 `frontend` 均配置 Docker `healthcheck`（API `/api/health/live` 与各 Worker 独立 Redis 心跳键）；`/api/health/metrics` 新增 ARQ 轻/重队列积压深度与超租约任务指标；错误响应与前端提示/错误页透出 `X-Request-Id`（请求追踪号）便于按号检索后端日志。
+- **DB 与文件一致性备份**：利用「先落盘文件、后写数据库引用」的业务不变量，备份改为「先同步文件到暂存区 → 再 `pg_dump` → 增量补齐窗口内新落盘文件 → 打包」，避免原先 `pg_dump` 与 `tar` 并行读取产生的跨时间切片引用缺失。
 
 <details>
 <summary><strong>目录结构</strong></summary>
