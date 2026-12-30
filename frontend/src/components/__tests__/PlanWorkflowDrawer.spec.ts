@@ -38,6 +38,7 @@ vi.mock('../../stores/auth', () => ({
 
 import PlanWorkflowDrawer from '../PlanWorkflowDrawer.vue'
 import PlanInfoPanel from '../PlanInfoPanel.vue'
+import VulnRetestPanel from '../VulnRetestPanel.vue'
 
 /** 工单详情最小夹具（未认领、初测中、无报告，便于验证「认领」入口） */
 function planFixture() {
@@ -303,6 +304,72 @@ describe('PlanWorkflowDrawer 工单流程抽屉', () => {
     expect(wrapper.text()).toContain('第 1 轮')
     expect(wrapper.text()).toContain('快照已冻结')
     expect(wrapper.text()).toContain('从本轮分叉复测')
+    wrapper.unmount()
+  })
+
+  it('勾选「仅看待处理」后全部复测处理完，自动取消勾选并恢复显示全部漏洞', async () => {
+    let pendingLeft = 2
+    getMock.mockImplementation(async (url: string) => {
+      if (url === '/testing-plans/1') {
+        return {
+          data: {
+            ...planFixture(),
+            status: 50,
+            testers: [{ id: 1, username: 'admin', realname: '管理员' }],
+          },
+        }
+      }
+      if (url === '/testing-plans/1/vuln-order') return { data: {} }
+      if (url === '/vulns') {
+        return {
+          data: {
+            items: [
+              {
+                id: 11, title: '待处理漏洞A', level: 20, vul_type: 1, status: pendingLeft > 0 ? 55 : 60,
+                is_retest: true, affected_url: 'https://a.example.com/a',
+              },
+              {
+                id: 12, title: '待处理漏洞B', level: 20, vul_type: 1, status: pendingLeft > 1 ? 55 : 60,
+                is_retest: true, affected_url: 'https://a.example.com/b',
+              },
+              {
+                id: 13, title: '非本轮漏洞C', level: 10, vul_type: 1, status: 10,
+                is_retest: false, affected_url: 'https://a.example.com/c',
+              },
+            ],
+            total: 3,
+          },
+        }
+      }
+      return { data: [] }
+    })
+
+    const wrapper = mountDrawer()
+    await flushPromises()
+
+    const checkbox = wrapper.findAll('.el-checkbox').find((c) => c.text().includes('仅看待处理'))
+    expect(checkbox).toBeTruthy()
+    await checkbox!.find('input[type="checkbox"]').setValue(true)
+    await flushPromises()
+    expect(wrapper.text()).toContain('待处理漏洞A')
+    expect(wrapper.text()).not.toContain('非本轮漏洞C')
+
+    // 展开第一行触发 VulnRetestPanel，再模拟处理完最后一条待处理复测
+    const expandIcons = wrapper.findAll('.el-table__expand-icon')
+    expect(expandIcons.length).toBeGreaterThan(0)
+    await expandIcons[0]!.trigger('click')
+    await flushPromises()
+    const panel = wrapper.findComponent(VulnRetestPanel)
+    expect(panel.exists()).toBe(true)
+
+    pendingLeft = 0
+    panel.vm.$emit('changed')
+    await flushPromises()
+
+    expect(wrapper.text()).not.toContain('暂无待显示漏洞')
+    expect(wrapper.text()).toContain('待处理漏洞A')
+    expect(wrapper.text()).toContain('待处理漏洞B')
+    expect(wrapper.text()).toContain('非本轮漏洞C')
     wrapper.unmount()
   })
 })

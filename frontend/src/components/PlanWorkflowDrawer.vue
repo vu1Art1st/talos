@@ -86,7 +86,7 @@
         <template #header>
           <div class="flex items-center flex-wrap gap-2">
             <span class="font-medium">漏洞（{{ displayVulns.length }}<template v-if="onlyPending">/{{ vulns.length }}</template>）</span>
-            <el-checkbox v-if="pendingCount > 0" v-model="onlyPending" size="small">仅看待处理（{{ pendingCount }}）</el-checkbox>
+            <el-checkbox v-if="onlyPending || pendingCount > 0" v-model="onlyPending" size="small">仅看待处理（{{ pendingCount }}）</el-checkbox>
             <div class="flex-1" />
             <el-button v-if="canOperate && canCompleteNoVuln && !vulns.length" size="small"
                        type="success" plain class="!mr-2" @click="openNoVulnDialog">
@@ -658,6 +658,8 @@ function removeReportConfirmTitle(r: Report): string {
 // 数据加载（refresh）与漏洞选择器（openVulnPicker / loadPickerVulns / attachPickerVulns）
 // 已下沉至 composables/usePlanDetail.ts 与 composables/usePlanVulnPicker.ts（审计 E-1）
 
+const onlyPending = ref(false)
+
 watch(
   () => [props.visible, props.planId] as const,
   async ([visible]) => {
@@ -669,6 +671,7 @@ watch(
     genFormVisible.value = false
     noVulnVisible.value = false
     transitionsMap.value = {}
+    onlyPending.value = false
     resetExportState()
     await ensureStatusDict()
     await refresh()
@@ -784,11 +787,15 @@ const editDialogVisible = ref(false)
 const editingVulnId = ref<number | null>(null)
 const retestDialogVisible = ref(false)
 const retestSrcReportId = ref<number | null>(null)
-const onlyPending = ref(false)
 
 const pendingVulns = computed(() => vulns.value.filter((v) => v.status === 55))
 const pendingCount = computed(() => pendingVulns.value.length)
 const displayVulns = computed(() => (onlyPending.value ? pendingVulns.value : vulns.value))
+
+// 全部待处理复测处理完后自动退出筛选并展示完整列表，避免列表空白且勾选框消失无法恢复
+watch(pendingCount, (count) => {
+  if (count === 0 && onlyPending.value) onlyPending.value = false
+})
 
 function openEditVuln(row: Vuln) {
   editingVulnId.value = row.id
