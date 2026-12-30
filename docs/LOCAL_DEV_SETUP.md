@@ -170,7 +170,15 @@ CODEBUDDY_SAFE_DELETE_ENABLED=0 .venv/Scripts/python.exe -m pytest \
 > 后端 `scripts/test.ps1` / `test.sh`（含 `-Workers 4` 并行）、前端三门禁、发布前 `scripts/probe_api.py` 探针。
 > 首次 clone 执行一次 `git config core.hooksPath .githooks`，即同时启用 `.githooks/commit-msg` 与
 > pre-push 钩子（`.githooks/pre-push`）；临时跳过 push 门禁用 `git push --no-verify` 或 `TALOS_SKIP_PREPUSH=1`；依赖服务（PG/Redis）未启动时该钩子
-> **fail-open**（只告警不阻断），需要严格阻断时导出 `TALOS_PREPUSH_STRICT=1`。
+> **fail-open**（只告警跳过后端 pytest 且不写缓存），需要严格阻断时导出 `TALOS_PREPUSH_STRICT=1`。
+>
+> **并行与通过缓存（2026-12-30 起）**：`pre-push` 调用 `scripts/gate.sh`（也可手动执行 `bash scripts/gate.sh`），
+> 后端全量 pytest 默认 `--workers 4` 并行（实测约 30~40 秒），并按工作区文件内容哈希缓存三项门禁结果
+> （`backend-static` 静态+契约、`backend-pytest` 后端全量、`frontend-gates` 前端三门禁），缓存存于
+> `.git/talos-gate-cache/`，默认有效期 2 小时。手动跑过纯全量 `test.ps1` / `test.sh --workers 4`（不带 `-k`、文件路径
+> 等过滤参数）或 `gate.sh` 后再 push，内容未变即直接跳过已跑绿的分项。常用环境变量：
+> `TALOS_GATE_WORKERS`（并行数，默认 4）、`TALOS_GATE_CACHE_TTL`（缓存秒数，默认 7200）、
+> `TALOS_GATE_NO_CACHE=1`（本次强制不读缓存、全量重跑）。
 >
 > **成立前提**（任一不成立即应重估）：① 单人开发，门禁靠自觉执行；② 本机与生产同栈（PG 16 + Redis 7 单栈），
 > 不存在「只有 CI 环境才装得上/才复现」的依赖；③ 发布节奏 ≤ 1 次/周。

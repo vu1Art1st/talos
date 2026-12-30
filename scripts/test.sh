@@ -26,6 +26,7 @@ PRUNE=0
 CONFIRM=0
 PYTEST_ARGS=()
 
+IS_FULL_RUN=1
 while [ $# -gt 0 ]; do
   case "$1" in
   --workers)
@@ -57,6 +58,8 @@ while [ $# -gt 0 ]; do
     ;;
   *)
     PYTEST_ARGS+=("$1")
+    # 非纯全量参数（如文件路径 / -k / -m / -x）：不写入全量通过缓存
+    IS_FULL_RUN=0
     shift
     ;;
   esac
@@ -123,5 +126,13 @@ fi
 
 echo "[test] $PY -m pytest ${PYTEST_ARGS[*]}"
 cd "$BACKEND"
+set +e
 CODEBUDDY_SAFE_DELETE_ENABLED=0 VP_REDIS_URL='redis://127.0.0.1:16379/0' \
   "$PY" -m pytest "${PYTEST_ARGS[@]}"
+rc=$?
+set -e
+# 全量跑绿时写入本地通过缓存，供随后 pre-push 复用跳过重复执行（见 scripts/gate_cache.py）
+if [ "$rc" -eq 0 ] && [ "$IS_FULL_RUN" -eq 1 ]; then
+  ( cd "$BACKEND" && "$PY" -m scripts.gate_cache write backend-pytest >/dev/null 2>&1 ) || true
+fi
+exit "$rc"

@@ -37,8 +37,9 @@
 | `disk-usage.sh` | 127 | 活跃·排障工具 | DEPLOY.md 附「文件与磁盘」（磁盘排查双视角判据） |
 | `swap-manager.sh` | 199 | 活跃·排障工具 | RELEASE.md:434 |
 | `setup-docker-mirror.sh` | 59 | 活跃·部署前配置 | DEPLOY.md:198,203、RELEASE.md:964 |
-| `test.sh` | 127 | 活跃·开发辅助（2026-09-21 新增） | 后端测试统一入口（Linux/macOS）：`--workers N` 并行、`--prune` 回收残留；AGENTS.md「常用命令」 |
-| `test.ps1` | 98 | 活跃·开发辅助（2026-09-21 新增） | Windows 侧同上（`-Workers` / `-Prune -Yes`）；按 `.codebuddy/rules/pwsh7.md` 以 **pwsh 7** 调用、文件 UTF-8 无 BOM |
+| `test.sh` | 135 | 活跃·开发辅助（2026-09-21 新增） | 后端测试统一入口（Linux/macOS）：`--workers N` 并行、`--prune` 回收残留；纯全量跑绿自动写入 pre-push 缓存；AGENTS.md「常用命令」 |
+| `test.ps1` | 101 | 活跃·开发辅助（2026-09-21 新增） | Windows 侧同上（`-Workers` / `-Prune -Yes`）；纯全量跑绿自动写入 pre-push 缓存；按 `.codebuddy/rules/pwsh7.md` 以 **pwsh 7** 调用、文件 UTF-8 无 BOM |
+| `gate.sh` | 80 | 活跃·质量门禁（2026-12-30 新增） | pre-push 与手动预跑共用的完整门禁入口：后端 `--workers 4` 并行 + 按内容指纹的分项通过缓存 |
 | `e2e.sh` | 160 | 活跃·开发辅助（2026-09-22 新增） | 端到端测试编排（起独立 E2E 栈 + Playwright）；详见 §2.13 |
 | `e2e.ps1` | 169 | 活跃·开发辅助（2026-09-22 新增） | Windows 侧同上（`-Headed` / `-Keep` / `-PlaywrightArgs`）；详见 §2.13 |
 | `clean.sh` | 104 | 活跃·开发辅助（2026-09-22 新增） | 本地垃圾清理（默认预演，`--apply` 执行）；详见 §2.14 |

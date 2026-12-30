@@ -55,7 +55,8 @@ pnpm test           # vitest 单测
 ```
 
 > 前端提交前门禁：`pnpm typecheck` + `pnpm test` + `pnpm run build` 三者全绿（与后端 `ruff` + `pytest` 对应）。
-> **本项目不采用 CI（2026-09-22 决策）**：上述门禁一律在**本机**执行（`scripts/test.ps1` + 前端三门禁），发布前按「验收口径」逐项走；不要在仓库内新增 `.github/workflows` 等流水线配置。替代「机器强制」的手段是**仓库钩子**（`.githooks/commit-msg` 规范提交信息；`.githooks/pre-push` 执行下列门禁；各人首次 clone 执行一次 `git config core.hooksPath .githooks` 启用；临时跳过分别用 `git commit --no-verify` / `git push --no-verify`）。**成立前提、代价对照与重估触发条件**见 `docs/LOCAL_DEV_SETUP.md` §五。
+> **本项目不采用 CI（2026-09-22 决策）**：上述门禁一律在**本机**执行（`scripts/test.ps1` + 前端三门禁），发布前按「验收口径」逐项走；不要在仓库内新增 `.github/workflows` 等流水线配置。替代「机器强制」的手段是**仓库钩子**（`.githooks/commit-msg` 规范提交信息；`.githooks/pre-push` 执行门禁；各人首次 clone 执行一次 `git config core.hooksPath .githooks` 启用；临时跳过分别用 `git commit --no-verify` / `git push --no-verify`）。**成立前提、代价对照与重估触发条件**见 `docs/LOCAL_DEV_SETUP.md` §五。
+> **`pre-push` 提速与去重（2026-12-30 起）**：门禁统一由 `scripts/gate.sh` 编排——后端全量 pytest 默认 `--workers 4` 并行（`TALOS_GATE_WORKERS` 可调），并按**工作区文件内容指纹**缓存各项门禁（后端静态+契约、后端全量 pytest、前端三门禁）的通过结果（默认 TTL 2 小时，`TALOS_GATE_CACHE_TTL` 可调）。手动跑 `test.ps1 -Workers 4` / `bash scripts/test.sh --workers 4`（不带 `-k`/文件等过滤参数）或 `bash scripts/gate.sh` 全绿后再 `git push`，已跑绿的分项直接命中缓存跳过，不重复测试；`TALOS_GATE_NO_CACHE=1 git push` 可临时禁用缓存强制全跑。**AI 工具工作流约定**：修改后若需本地 push，直接以 push 时 `pre-push` 门禁为准，不要在 push 前重复预跑同一工作区的全量测试（除非刚改完未测过，此时用 `bash scripts/gate.sh` 跑一遍即可，push 会命中缓存）。
 
 开发态环境变量：`VP_DATABASE_URL=postgresql+asyncpg://<user>:<pass>@127.0.0.1:5432/vulnplatform`、`VP_REDIS_URL=redis://127.0.0.1:16379/0`、`VP_DISABLE_REDIS=0`、`VP_DISABLE_QUEUE=1`（后台任务进程内执行，免开 arq worker）、`VP_DEBUG=1`（dev 脚本已内置，凭据取自仓库根 `.env`）。
 

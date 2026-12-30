@@ -91,6 +91,10 @@ Push-Location $backend
 try {
     & $venvPython @argList
     $code = $LASTEXITCODE
+    # 未传额外过滤参数（纯全量）且跑绿时写入通过缓存，供随后 git push 的 pre-push 复用
+    if ($code -eq 0 -and (-not $PytestArgs -or $PytestArgs.Count -eq 0)) {
+        & $venvPython -m scripts.gate_cache write backend-pytest *> $null
+    }
 } finally {
     Pop-Location
     Remove-Item -Recurse -Force $baseTemp -ErrorAction SilentlyContinue
